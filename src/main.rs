@@ -15,10 +15,9 @@ fn main() -> anyhow::Result<()> {
     let cfg = config::load()?;
     let store = Store::open(&config::db_path())?;
     match std::env::args().nth(1).as_deref() {
-        Some("mcp") => tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?
-            .block_on(mcp::serve(store, cfg.feeds)),
+        Some("mcp") => {
+            tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(mcp::serve(store, cfg.feeds))
+        }
         Some("import-keep") => {
             let dir = std::env::args().nth(2).context("usage: notepad import-keep <Takeout/Keep folder>")?;
             println!("Imported {} notes.", keep::import(&store, Path::new(&dir))?);

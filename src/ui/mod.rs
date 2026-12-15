@@ -6,13 +6,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use chrono::{Local, NaiveDate};
+use gpui_kit::base::{Disableable, Selectable};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::theme::{Theme, ThemeSet};
-use gpui_kit::base::{Disableable, Selectable};
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -510,7 +510,9 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .child(div().truncate().child(item.title.clone()))
-                    .when(!preview.is_empty(), |d| d.child(div().text_xs().text_color(muted).truncate().child(preview))),
+                    .when(!preview.is_empty(), |d| {
+                        d.child(div().text_xs().text_color(muted).truncate().child(preview))
+                    }),
             )
             .children(due.map(|due| div().text_xs().text_color(muted).child(due)))
             .on_click(cx.listener(move |this, _, window, cx| this.open(id, window, cx)))

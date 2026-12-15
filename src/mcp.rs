@@ -168,7 +168,7 @@ fn headlines(feeds: &[String]) -> Vec<Headline> {
     });
     let cutoff = Utc::now() - chrono::Duration::hours(24);
     all.retain(|h| h.time >= cutoff);
-    all.sort_by(|a, b| b.time.cmp(&a.time));
+    all.sort_by_key(|h| std::cmp::Reverse(h.time));
     all.truncate(150);
     all
 }

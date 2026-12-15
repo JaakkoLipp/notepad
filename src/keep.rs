@@ -39,7 +39,8 @@ pub fn import(store: &Store, dir: &Path) -> Result<usize> {
         if path.extension().is_none_or(|e| e != "json") {
             continue;
         }
-        let note: Note = serde_json::from_slice(&std::fs::read(&path)?).with_context(|| format!("{}", path.display()))?;
+        let note: Note =
+            serde_json::from_slice(&std::fs::read(&path)?).with_context(|| format!("{}", path.display()))?;
         if note.is_trashed {
             continue;
         }

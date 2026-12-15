@@ -52,7 +52,8 @@ pub fn command(cfg: &Config, session: Option<&str>) -> Command {
             let mut c = Command::new("claude");
             c.args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]);
             c.arg("--mcp-config").arg(mcp.to_string());
-            for (flag, tools) in [("--allowedTools", &cfg.allowed_tools), ("--disallowedTools", &cfg.disallowed_tools)] {
+            for (flag, tools) in [("--allowedTools", &cfg.allowed_tools), ("--disallowedTools", &cfg.disallowed_tools)]
+            {
                 if !tools.is_empty() {
                     c.arg(flag).arg(tools.join(","));
                 }
@@ -135,10 +136,15 @@ pub fn parse(cli: Cli, line: &str) -> Vec<Event> {
             }
             Some("assistant") => {
                 let content = v.pointer("/message/content").and_then(Value::as_array).into_iter().flatten();
-                let tools = content.filter(|c| c["type"] == "tool_use").filter_map(|c| c["name"].as_str());
+                let tools = content
+                    .filter(|c| c["type"] == "tool_use")
+                    .filter_map(|c| c["name"].as_str())
+                    .filter(|name| *name != "ToolSearch");
                 return tools.map(|name| Event::Tool(name.rsplit("__").next().unwrap_or(name).into())).collect();
             }
-            Some("result") if v["is_error"] == true => Some(Event::Done(Err(s("/result").or(s("/subtype")).unwrap_or_default()))),
+            Some("result") if v["is_error"] == true => {
+                Some(Event::Done(Err(s("/result").or(s("/subtype")).unwrap_or_default())))
+            }
             Some("result") => Some(Event::Done(Ok(()))),
             _ => None,
         },
@@ -165,14 +171,21 @@ mod tests {
         let ev = |l| parse(Cli::Claude, l);
         assert_eq!(ev(r#"{"type":"system","subtype":"init","session_id":"s1"}"#), [Event::Session("s1".into())]);
         assert_eq!(
-            ev(r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi"}}}"#),
+            ev(
+                r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi"}}}"#
+            ),
             [Event::Text("Hi".into())]
         );
         assert_eq!(
-            ev(r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hi"},{"type":"tool_use","name":"mcp__notepad__add_item","input":{}}]}}"#),
+            ev(
+                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hi"},{"type":"tool_use","name":"mcp__notepad__add_item","input":{}}]}}"#
+            ),
             [Event::Tool("add_item".into())]
         );
-        assert_eq!(ev(r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#), [Event::Done(Ok(()))]);
+        assert_eq!(
+            ev(r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#),
+            [Event::Done(Ok(()))]
+        );
         assert_eq!(
             ev(r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"boom"}"#),
             [Event::Done(Err("boom".into()))]
@@ -184,7 +197,9 @@ mod tests {
         let ev = |l| parse(Cli::Codex, l);
         assert_eq!(ev(r#"{"type":"thread.started","thread_id":"t1"}"#), [Event::Session("t1".into())]);
         assert_eq!(
-            ev(r#"{"type":"item.started","item":{"id":"i","type":"mcp_tool_call","server":"notepad","tool":"add_item","arguments":{},"result":null,"error":null,"status":"in_progress"}}"#),
+            ev(
+                r#"{"type":"item.started","item":{"id":"i","type":"mcp_tool_call","server":"notepad","tool":"add_item","arguments":{},"result":null,"error":null,"status":"in_progress"}}"#
+            ),
             [Event::Tool("add_item".into())]
         );
         assert_eq!(
@@ -198,7 +213,16 @@ mod tests {
     #[test]
     fn ignores_noise() {
         assert!(parse(Cli::Claude, "Warning: something").is_empty());
-        assert!(parse(Cli::Codex, r#"{"type":"item.updated","item":{"id":"i","type":"todo_list","items":[]}}"#).is_empty());
+        assert!(
+            parse(
+                Cli::Claude,
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"ToolSearch","input":{}}]}}"#
+            )
+            .is_empty()
+        );
+        assert!(
+            parse(Cli::Codex, r#"{"type":"item.updated","item":{"id":"i","type":"todo_list","items":[]}}"#).is_empty()
+        );
     }
 
     #[test]

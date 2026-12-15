@@ -35,7 +35,9 @@ impl Editor {
             InputState::new(window, cx).placeholder("Area").default_value(item.area.clone().unwrap_or_default())
         });
         let due = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Due: 2026-12-24 18:00").default_value(item.due.clone().unwrap_or_default())
+            InputState::new(window, cx)
+                .placeholder("Due: 2026-12-24 18:00")
+                .default_value(item.due.clone().unwrap_or_default())
         });
         let subscriptions = vec![
             save_on_change(&title, |v| Patch { title: Some(v), ..Default::default() }, window, cx),
@@ -86,14 +88,11 @@ impl Render for Editor {
             .gap_3()
             .border_l_1()
             .border_color(theme.border)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().flex_1().child(Input::new(&self.title)))
-                    .child(Button::new("close").ghost().label("Close").on_click(cx.listener(|_, _, _, cx| {
-                        cx.emit(EditorEvent::Closed);
-                    }))),
-            )
+            .child(h_flex().gap_2().child(div().flex_1().child(Input::new(&self.title))).child(
+                Button::new("close").ghost().label("Close").on_click(cx.listener(|_, _, _, cx| {
+                    cx.emit(EditorEvent::Closed);
+                })),
+            ))
             .child(
                 h_flex()
                     .gap_2()
@@ -102,13 +101,8 @@ impl Render for Editor {
             )
             .children(self.error.clone().map(|e| div().text_xs().text_color(theme.muted_foreground).child(e)))
             .child(div().flex_1().min_h_0().child(Textarea::new(&self.body).h_full()))
-            .child(
-                h_flex().justify_end().child(
-                    Button::new("delete")
-                        .ghost()
-                        .label("Delete")
-                        .on_click(cx.listener(|this, _, _, cx| this.delete(cx))),
-                ),
-            )
+            .child(h_flex().justify_end().child(
+                Button::new("delete").ghost().label("Delete").on_click(cx.listener(|this, _, _, cx| this.delete(cx))),
+            ))
     }
 }

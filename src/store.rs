@@ -170,11 +170,9 @@ impl Store {
             View::Tasks => ("NOT done AND kind = 'task'", "area, due IS NULL, due", vec![]),
             View::Notes => ("kind = 'note'", "area, updated DESC", vec![]),
             View::Brief => ("kind = 'brief'", "created DESC", vec![]),
-            View::Area(area) => (
-                "NOT done AND kind IN ('task', 'note', 'event') AND area = ?1",
-                "kind, due IS NULL, due",
-                vec![area],
-            ),
+            View::Area(area) => {
+                ("NOT done AND kind IN ('task', 'note', 'event') AND area = ?1", "kind, due IS NULL, due", vec![area])
+            }
         };
         self.items(&format!("WHERE {filter} ORDER BY {order}, id"), &args)
     }
@@ -264,8 +262,9 @@ impl Store {
     }
 
     pub fn jobs(&self) -> Result<Vec<Job>> {
-        let mut stmt =
-            self.0.prepare("SELECT id, name, schedule, prompt, last_run, last_status, created FROM jobs ORDER BY id")?;
+        let mut stmt = self
+            .0
+            .prepare("SELECT id, name, schedule, prompt, last_run, last_status, created FROM jobs ORDER BY id")?;
         let jobs = stmt.query_map([], |r| {
             Ok(Job {
                 id: r.get(0)?,
@@ -354,14 +353,7 @@ mod tests {
     }
 
     fn new(kind: Kind, title: &str, due: Option<&str>) -> NewItem {
-        NewItem {
-            kind,
-            title: title.into(),
-            body: None,
-            area: None,
-            due: due.map(Into::into),
-            ext: None,
-        }
+        NewItem { kind, title: title.into(), body: None, area: None, due: due.map(Into::into), ext: None }
     }
 
     #[test]

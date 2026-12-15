@@ -112,7 +112,9 @@ impl Render for Chat {
                 .child(text.clone())
                 .into_any_element(),
             Entry::Assistant(text) => TextView::markdown(("reply", ix), text.clone()).into_any_element(),
-            Entry::Note(text) => div().text_xs().text_color(theme.muted_foreground).child(text.clone()).into_any_element(),
+            Entry::Note(text) => {
+                div().text_xs().text_color(theme.muted_foreground).child(text.clone()).into_any_element()
+            }
         });
         v_flex()
             .w(px(380.))
@@ -120,15 +122,9 @@ impl Render for Chat {
             .border_l_1()
             .border_color(theme.border)
             .bg(theme.sidebar)
-            .child(
-                h_flex()
-                    .px_4()
-                    .py_2()
-                    .justify_between()
-                    .text_color(theme.muted_foreground)
-                    .child("Agent")
-                    .child(Button::new("new-chat").ghost().label("New").on_click(cx.listener(|this, _, _, cx| this.reset(cx)))),
-            )
+            .child(h_flex().px_4().py_2().justify_between().text_color(theme.muted_foreground).child("Agent").child(
+                Button::new("new-chat").ghost().label("New").on_click(cx.listener(|this, _, _, cx| this.reset(cx))),
+            ))
             .child(
                 v_flex()
                     .id("messages")
