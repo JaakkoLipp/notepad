@@ -3,6 +3,7 @@ mod config;
 mod jobs;
 mod mcp;
 mod store;
+mod ui;
 
 use store::Store;
 
@@ -15,6 +16,9 @@ fn main() -> anyhow::Result<()> {
             .build()?
             .block_on(mcp::serve(store, cfg.feeds)),
         Some("import-keep") => todo!(),
-        _ => todo!("{:?}", store.areas()),
+        _ => {
+            ui::run(cfg, store);
+            Ok(())
+        }
     }
 }
