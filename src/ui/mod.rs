@@ -10,6 +10,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::text::TextView;
 use gpui_kit::component::theme::{Theme, ThemeSet};
 use gpui_kit::base::{Disableable, Selectable};
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
@@ -23,7 +24,7 @@ use crate::store::{Item, Job, Kind, NewItem, Patch, STAMP, Store, View};
 use chat::Chat;
 use editor::{Editor, EditorEvent};
 
-actions!(notepad, [FocusCapture, ToggleSidebar, ToggleChat]);
+actions!(notepad, [FocusCapture, ToggleSidebar, ToggleChat, ToggleBrief]);
 
 const VIEWS: usize = 5;
 
@@ -34,6 +35,7 @@ pub fn run(cfg: Config, store: Store) {
             KeyBinding::new(shortcut("n"), FocusCapture, None),
             KeyBinding::new(shortcut("\\"), ToggleSidebar, None),
             KeyBinding::new(shortcut("j"), ToggleChat, None),
+            KeyBinding::new(shortcut("b"), ToggleBrief, None),
         ]);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = WindowOptions {
@@ -75,6 +77,7 @@ pub struct Workspace {
     items: Vec<Item>,
     areas: Vec<String>,
     jobs: Vec<Job>,
+    brief: Option<Item>,
     selected: Option<i64>,
     editor: Option<(Entity<Editor>, Subscription)>,
     capture: Entity<InputState>,
@@ -88,6 +91,7 @@ pub struct Workspace {
     version: i64,
     show_sidebar: bool,
     show_chat: bool,
+    show_brief: bool,
     _poll: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -129,6 +133,7 @@ impl Workspace {
             items: Vec::new(),
             areas: Vec::new(),
             jobs: Vec::new(),
+            brief: None,
             selected: None,
             editor: None,
             capture,
@@ -142,6 +147,7 @@ impl Workspace {
             version: 0,
             show_sidebar: true,
             show_chat: false,
+            show_brief: false,
             _poll: poll,
             _subscriptions: subscriptions,
         };
@@ -165,6 +171,8 @@ impl Workspace {
         self.areas = self.report(areas).unwrap_or_default();
         let jobs = self.store.jobs();
         self.jobs = self.report(jobs).unwrap_or_default();
+        let briefs = self.store.list(&View::Brief, today());
+        self.brief = self.report(briefs).and_then(|b| b.into_iter().next());
         self.version = self.store.data_version().unwrap_or_default();
         cx.notify();
     }
@@ -274,6 +282,11 @@ impl Workspace {
         if self.show_chat {
             self.chat.update(cx, |chat, cx| chat.focus(window, cx));
         }
+        cx.notify();
+    }
+
+    fn toggle_brief(&mut self, cx: &mut Context<Self>) {
+        self.show_brief = !self.show_brief;
         cx.notify();
     }
 
@@ -399,6 +412,31 @@ impl Workspace {
             .into_any_element()
     }
 
+    fn brief_column(&self, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let content = match &self.brief {
+            Some(brief) => TextView::markdown("brief", brief.body.clone()).into_any_element(),
+            None => div()
+                .text_color(theme.muted_foreground)
+                .child("No brief yet. It arrives at 06:30, or ask the agent for one.")
+                .into_any_element(),
+        };
+        v_flex()
+            .w(px(380.))
+            .h_full()
+            .border_l_1()
+            .border_color(theme.border)
+            .bg(theme.sidebar)
+            .child(
+                div()
+                    .px_4()
+                    .py_2()
+                    .text_color(theme.muted_foreground)
+                    .child(self.brief.as_ref().map_or("Brief".to_string(), |b| b.title.clone())),
+            )
+            .child(v_flex().flex_1().min_h_0().px_4().pb_4().overflow_y_scrollbar().child(content))
+    }
+
     fn jobs_page(&self, cx: &mut Context<Self>) -> Div {
         let muted = cx.theme().muted_foreground;
         let rows = self.jobs.iter().enumerate().map(|(ix, job)| {
@@ -499,6 +537,7 @@ impl Render for Workspace {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleChat, window, cx| this.toggle_chat(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleBrief, _, cx| this.toggle_brief(cx)))
             .child(
                 h_flex()
                     .px_4()
@@ -508,6 +547,13 @@ impl Render for Workspace {
                     .border_color(theme.border)
                     .child(div().flex_1().child(Input::new(&self.capture)))
                     .child(div().max_w(px(320.)).truncate().text_xs().text_color(theme.muted_foreground).child(status))
+                    .child(
+                        Button::new("toggle-brief")
+                            .ghost()
+                            .label("Brief")
+                            .selected(self.show_brief)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_brief(cx))),
+                    )
                     .child(
                         Button::new("toggle-chat")
                             .ghost()
@@ -523,6 +569,7 @@ impl Render for Workspace {
                     .when(self.show_sidebar, |d| d.child(self.sidebar(cx)))
                     .child(self.list(cx))
                     .children(self.editor.as_ref().map(|(editor, _)| editor.clone()))
+                    .when(self.show_brief, |d| d.child(self.brief_column(cx)))
                     .when(self.show_chat, |d| d.child(self.chat.clone())),
             )
     }

@@ -1,10 +1,14 @@
 mod agent;
 mod config;
 mod jobs;
+mod keep;
 mod mcp;
 mod store;
 mod ui;
 
+use std::path::Path;
+
+use anyhow::Context;
 use store::Store;
 
 fn main() -> anyhow::Result<()> {
@@ -15,7 +19,11 @@ fn main() -> anyhow::Result<()> {
             .enable_all()
             .build()?
             .block_on(mcp::serve(store, cfg.feeds)),
-        Some("import-keep") => todo!(),
+        Some("import-keep") => {
+            let dir = std::env::args().nth(2).context("usage: notepad import-keep <Takeout/Keep folder>")?;
+            println!("Imported {} notes.", keep::import(&store, Path::new(&dir))?);
+            Ok(())
+        }
         _ => {
             ui::run(cfg, store);
             Ok(())

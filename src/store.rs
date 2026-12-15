@@ -141,6 +141,7 @@ impl Store {
         Self::init(Connection::open(path)?)
     }
 
+    #[cfg(test)]
     pub fn memory() -> Result<Self> {
         Self::init(Connection::open_in_memory()?)
     }
