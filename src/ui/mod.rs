@@ -1,22 +1,29 @@
+mod chat;
 mod editor;
 
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
 use chrono::{Local, NaiveDate};
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::theme::{Theme, ThemeSet};
+use gpui_kit::base::{Disableable, Selectable};
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::agent::{self, Event};
 use crate::config::Config;
+use crate::jobs;
+use crate::store::{Item, Job, Kind, NewItem, Patch, STAMP, Store, View};
+use chat::Chat;
 use editor::{Editor, EditorEvent};
-use crate::store::{Item, Kind, NewItem, Store, View};
 
-actions!(notepad, [FocusCapture, ToggleSidebar]);
+actions!(notepad, [FocusCapture, ToggleSidebar, ToggleChat]);
 
 const VIEWS: usize = 5;
 
@@ -26,6 +33,7 @@ pub fn run(cfg: Config, store: Store) {
         cx.bind_keys([
             KeyBinding::new(shortcut("n"), FocusCapture, None),
             KeyBinding::new(shortcut("\\"), ToggleSidebar, None),
+            KeyBinding::new(shortcut("j"), ToggleChat, None),
         ]);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = WindowOptions {
@@ -66,12 +74,20 @@ pub struct Workspace {
     page: Page,
     items: Vec<Item>,
     areas: Vec<String>,
+    jobs: Vec<Job>,
     selected: Option<i64>,
     editor: Option<(Entity<Editor>, Subscription)>,
     capture: Entity<InputState>,
-    status: SharedString,
+    chat: Entity<Chat>,
+    error: Option<SharedString>,
+    busy: Vec<String>,
+    filing: bool,
+    file_again: bool,
+    file_timer: Option<Task<()>>,
+    running_jobs: HashSet<i64>,
     version: i64,
     show_sidebar: bool,
+    show_chat: bool,
     _poll: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -89,34 +105,55 @@ impl Workspace {
             cx.observe_window_appearance(window, |_, window, cx| Theme::change(window.appearance(), Some(window), cx)),
         ];
         let poll = cx.spawn(async |this, cx| {
-            loop {
+            for tick in 0u64.. {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                if this.update(cx, |this, cx| this.poll(cx)).is_err() {
+                let alive = this.update(cx, |this, cx| {
+                    this.poll(cx);
+                    if tick % 30 == 0 {
+                        this.run_due_jobs(cx);
+                    }
+                });
+                if alive.is_err() {
                     break;
                 }
             }
         });
+        if store.take_fresh().unwrap_or(false) {
+            let _ = store.add_job("Morning brief", "30 6 * * *", agent::BRIEF_PROMPT);
+        }
+        let chat = cx.new(|cx| Chat::new(cfg.clone(), window, cx));
         let mut workspace = Self {
             store,
             cfg,
             page: Page::Items(View::Today),
             items: Vec::new(),
             areas: Vec::new(),
+            jobs: Vec::new(),
             selected: None,
             editor: None,
             capture,
-            status: SharedString::default(),
+            chat,
+            error: None,
+            busy: Vec::new(),
+            filing: false,
+            file_again: false,
+            file_timer: None,
+            running_jobs: HashSet::new(),
             version: 0,
             show_sidebar: true,
+            show_chat: false,
             _poll: poll,
             _subscriptions: subscriptions,
         };
         workspace.reload(cx);
+        if workspace.store.list(&View::Inbox, today()).is_ok_and(|inbox| !inbox.is_empty()) {
+            workspace.arm_filing(cx);
+        }
         workspace
     }
 
     fn report<T>(&mut self, result: anyhow::Result<T>) -> Option<T> {
-        result.map_err(|e| self.status = format!("{e:#}").into()).ok()
+        result.map_err(|e| self.error = Some(format!("{e:#}").into())).ok()
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -126,6 +163,8 @@ impl Workspace {
         }
         let areas = self.store.areas();
         self.areas = self.report(areas).unwrap_or_default();
+        let jobs = self.store.jobs();
+        self.jobs = self.report(jobs).unwrap_or_default();
         self.version = self.store.data_version().unwrap_or_default();
         cx.notify();
     }
@@ -145,6 +184,102 @@ impl Workspace {
         let added = self.store.add(&new);
         self.report(added);
         self.capture.update(cx, |input, cx| input.set_value("", window, cx));
+        self.reload(cx);
+        self.arm_filing(cx);
+    }
+
+    fn background(&mut self, label: &str, prompt: &str, cx: &mut Context<Self>) -> Task<Result<(), String>> {
+        self.busy.push(label.to_string());
+        self.error = None;
+        cx.notify();
+        let events = agent::start(&self.cfg, &(agent::header(&self.cfg) + prompt), None);
+        cx.spawn(async move |_, _| {
+            let mut result = Err("the run ended without a result".to_string());
+            while let Ok(event) = events.recv().await {
+                if let Event::Done(done) = event {
+                    result = done;
+                }
+            }
+            result
+        })
+    }
+
+    fn finish(&mut self, label: &str, result: &Result<(), String>, cx: &mut Context<Self>) {
+        if let Some(ix) = self.busy.iter().position(|b| b == label) {
+            self.busy.remove(ix);
+        }
+        if let Err(e) = result {
+            self.error = Some(format!("{label}: {e}").into());
+        }
+        self.reload(cx);
+    }
+
+    fn arm_filing(&mut self, cx: &mut Context<Self>) {
+        self.file_timer = Some(cx.spawn(async |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(4)).await;
+            this.update(cx, |this, cx| this.file_inbox(cx)).ok();
+        }));
+    }
+
+    fn file_inbox(&mut self, cx: &mut Context<Self>) {
+        if self.filing {
+            self.file_again = true;
+            return;
+        }
+        self.filing = true;
+        let run = self.background("Filing", agent::FILE_PROMPT, cx);
+        cx.spawn(async move |this, cx| {
+            let result = run.await;
+            this.update(cx, |this, cx| {
+                this.filing = false;
+                this.finish("Filing", &result, cx);
+                if std::mem::take(&mut this.file_again) {
+                    this.file_inbox(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn run_due_jobs(&mut self, cx: &mut Context<Self>) {
+        let now = Local::now().naive_local();
+        let due: Vec<Job> = self.jobs.iter().filter(|j| jobs::is_due(j, now)).cloned().collect();
+        for job in due {
+            self.run_job(job, cx);
+        }
+    }
+
+    fn run_job(&mut self, job: Job, cx: &mut Context<Self>) {
+        if !self.running_jobs.insert(job.id) {
+            return;
+        }
+        let run = self.background(&job.name, &job.prompt, cx);
+        cx.spawn(async move |this, cx| {
+            let result = run.await;
+            this.update(cx, |this, cx| {
+                let at = Local::now().format(STAMP).to_string();
+                let recorded = this.store.record_run(job.id, &at, result.as_ref().err().map_or("ok", String::as_str));
+                this.report(recorded);
+                this.running_jobs.remove(&job.id);
+                this.finish(&job.name, &result, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn toggle_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_chat = !self.show_chat;
+        if self.show_chat {
+            self.chat.update(cx, |chat, cx| chat.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn remove_job(&mut self, id: i64, cx: &mut Context<Self>) {
+        let removed = self.store.remove_job(id);
+        self.report(removed);
         self.reload(cx);
     }
 
@@ -175,7 +310,7 @@ impl Workspace {
     }
 
     fn set_done(&mut self, id: i64, done: bool, cx: &mut Context<Self>) {
-        let updated = self.store.update(id, &crate::store::Patch { done: Some(done), ..Default::default() });
+        let updated = self.store.update(id, &Patch { done: Some(done), ..Default::default() });
         self.report(updated);
         self.reload(cx);
     }
@@ -226,7 +361,7 @@ impl Workspace {
 
     fn list(&self, cx: &mut Context<Self>) -> AnyElement {
         let Page::Items(view) = &self.page else {
-            return div().into_any_element();
+            return self.jobs_page(cx).into_any_element();
         };
         let today = today();
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -264,6 +399,54 @@ impl Workspace {
             .into_any_element()
     }
 
+    fn jobs_page(&self, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let rows = self.jobs.iter().enumerate().map(|(ix, job)| {
+            let (id, running) = (job.id, self.running_jobs.contains(&job.id));
+            let last = match (&job.last_run, &job.last_status) {
+                (Some(at), Some(status)) => format!("last run {} · {status}", at.replace('T', " ")),
+                _ => "not run yet".into(),
+            };
+            let job_to_run = job.clone();
+            h_flex()
+                .px_3()
+                .py_2()
+                .gap_3()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(job.name.clone())
+                        .child(div().text_xs().text_color(muted).child(format!("{} · {last}", job.schedule)))
+                        .child(div().text_xs().text_color(muted).truncate().child(job.prompt.clone())),
+                )
+                .child(
+                    Button::new(("run", ix))
+                        .ghost()
+                        .label(if running { "Running…" } else { "Run" })
+                        .disabled(running)
+                        .on_click(cx.listener(move |this, _, _, cx| this.run_job(job_to_run.clone(), cx))),
+                )
+                .child(
+                    Button::new(("remove", ix))
+                        .ghost()
+                        .label("Remove")
+                        .on_click(cx.listener(move |this, _, _, cx| this.remove_job(id, cx))),
+                )
+        });
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .px_4()
+            .py_3()
+            .gap_1()
+            .when(self.jobs.is_empty(), |d| {
+                d.child(div().m_auto().text_color(muted).child("No scheduled jobs. Ask the agent to schedule one."))
+            })
+            .children(rows)
+    }
+
     fn row(&self, ix: usize, item: &Item, due: Option<String>, cx: &mut Context<Self>) -> Stateful<Div> {
         let id = item.id;
         let muted = cx.theme().muted_foreground;
@@ -299,6 +482,11 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let status = match (self.busy.is_empty(), &self.error) {
+            (false, _) => format!("{}…", self.busy.join(", ")).into(),
+            (true, Some(e)) => e.clone(),
+            (true, None) => SharedString::default(),
+        };
         v_flex()
             .size_full()
             .bg(theme.background)
@@ -310,6 +498,7 @@ impl Render for Workspace {
                 this.show_sidebar = !this.show_sidebar;
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &ToggleChat, window, cx| this.toggle_chat(window, cx)))
             .child(
                 h_flex()
                     .px_4()
@@ -318,7 +507,14 @@ impl Render for Workspace {
                     .border_b_1()
                     .border_color(theme.border)
                     .child(div().flex_1().child(Input::new(&self.capture)))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(self.status.clone())),
+                    .child(div().max_w(px(320.)).truncate().text_xs().text_color(theme.muted_foreground).child(status))
+                    .child(
+                        Button::new("toggle-chat")
+                            .ghost()
+                            .label("Agent")
+                            .selected(self.show_chat)
+                            .on_click(cx.listener(|this, _, window, cx| this.toggle_chat(window, cx))),
+                    ),
             )
             .child(
                 h_flex()
@@ -326,7 +522,8 @@ impl Render for Workspace {
                     .min_h_0()
                     .when(self.show_sidebar, |d| d.child(self.sidebar(cx)))
                     .child(self.list(cx))
-                    .children(self.editor.as_ref().map(|(editor, _)| editor.clone())),
+                    .children(self.editor.as_ref().map(|(editor, _)| editor.clone()))
+                    .when(self.show_chat, |d| d.child(self.chat.clone())),
             )
     }
 }

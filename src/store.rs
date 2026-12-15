@@ -251,6 +251,13 @@ impl Store {
         Ok(())
     }
 
+    /// True the first time it is called on a new notebook.
+    pub fn take_fresh(&self) -> Result<bool> {
+        let version: i64 = self.0.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        self.0.execute_batch("PRAGMA user_version = 1;")?;
+        Ok(version == 0)
+    }
+
     pub fn data_version(&self) -> Result<i64> {
         Ok(self.0.query_row("PRAGMA data_version", [], |r| r.get(0))?)
     }
@@ -401,6 +408,13 @@ mod tests {
         assert_eq!(i.due.as_deref(), Some("2026-12-16T10:00"));
         let i = s.update(id, &Patch { due: Some("".into()), ..Default::default() }).unwrap();
         assert_eq!(i.due, None);
+    }
+
+    #[test]
+    fn fresh_only_once() {
+        let s = Store::memory().unwrap();
+        assert!(s.take_fresh().unwrap());
+        assert!(!s.take_fresh().unwrap());
     }
 
     #[test]
