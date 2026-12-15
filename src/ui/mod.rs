@@ -1,3 +1,5 @@
+mod editor;
+
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -11,6 +13,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::config::Config;
+use editor::{Editor, EditorEvent};
 use crate::store::{Item, Kind, NewItem, Store, View};
 
 actions!(notepad, [FocusCapture, ToggleSidebar]);
@@ -64,6 +67,7 @@ pub struct Workspace {
     items: Vec<Item>,
     areas: Vec<String>,
     selected: Option<i64>,
+    editor: Option<(Entity<Editor>, Subscription)>,
     capture: Entity<InputState>,
     status: SharedString,
     version: i64,
@@ -99,6 +103,7 @@ impl Workspace {
             items: Vec::new(),
             areas: Vec::new(),
             selected: None,
+            editor: None,
             capture,
             status: SharedString::default(),
             version: 0,
@@ -145,8 +150,28 @@ impl Workspace {
 
     fn go(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
-        self.selected = None;
+        self.close(cx);
         self.reload(cx);
+    }
+
+    fn open(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.items.iter().find(|i| i.id == id) else {
+            return;
+        };
+        let editor = cx.new(|cx| Editor::new(self.store.clone(), item, window, cx));
+        let subscription = cx.subscribe(&editor, |this, _, event, cx| match event {
+            EditorEvent::Changed => this.reload(cx),
+            EditorEvent::Closed => this.close(cx),
+        });
+        self.selected = Some(id);
+        self.editor = Some((editor, subscription));
+        cx.notify();
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.selected = None;
+        self.editor = None;
+        cx.notify();
     }
 
     fn set_done(&mut self, id: i64, done: bool, cx: &mut Context<Self>) {
@@ -267,10 +292,7 @@ impl Workspace {
                     .when(!preview.is_empty(), |d| d.child(div().text_xs().text_color(muted).truncate().child(preview))),
             )
             .children(due.map(|due| div().text_xs().text_color(muted).child(due)))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.selected = Some(id);
-                cx.notify();
-            }))
+            .on_click(cx.listener(move |this, _, window, cx| this.open(id, window, cx)))
     }
 }
 
@@ -303,7 +325,8 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .when(self.show_sidebar, |d| d.child(self.sidebar(cx)))
-                    .child(self.list(cx)),
+                    .child(self.list(cx))
+                    .children(self.editor.as_ref().map(|(editor, _)| editor.clone())),
             )
     }
 }
