@@ -155,7 +155,6 @@ pub fn parse(cli: Cli, line: &str) -> Vec<Event> {
             (Some("item.completed"), Some("agent_message")) => s("/item/text").map(Event::Text),
             (Some("turn.completed"), _) => Some(Event::Done(Ok(()))),
             (Some("turn.failed"), _) => Some(Event::Done(Err(s("/error/message").unwrap_or_default()))),
-            (Some("error"), _) => Some(Event::Done(Err(s("/message").unwrap_or_default()))),
             _ => None,
         },
     };
@@ -223,6 +222,7 @@ mod tests {
         assert!(
             parse(Cli::Codex, r#"{"type":"item.updated","item":{"id":"i","type":"todo_list","items":[]}}"#).is_empty()
         );
+        assert!(parse(Cli::Codex, r#"{"type":"error","message":"Reconnecting... 1/5"}"#).is_empty());
     }
 
     #[test]

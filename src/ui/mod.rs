@@ -190,7 +190,9 @@ impl Workspace {
         }
         let new = NewItem { kind: Kind::Inbox, title: text, body: None, area: None, due: None, ext: None };
         let added = self.store.add(&new);
-        self.report(added);
+        if self.report(added).is_none() {
+            return cx.notify();
+        }
         self.capture.update(cx, |input, cx| input.set_value("", window, cx));
         self.reload(cx);
         self.arm_filing(cx);
@@ -324,8 +326,12 @@ impl Workspace {
 
     fn set_done(&mut self, id: i64, done: bool, cx: &mut Context<Self>) {
         let updated = self.store.update(id, &Patch { done: Some(done), ..Default::default() });
-        self.report(updated);
-        self.reload(cx);
+        if let Some(updated) = self.report(updated)
+            && let Some(item) = self.items.iter_mut().find(|i| i.id == id)
+        {
+            *item = updated;
+        }
+        cx.notify();
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> Div {
@@ -499,7 +505,7 @@ impl Workspace {
             .hover(|d| d.bg(cx.theme().muted))
             .when(self.selected == Some(id), |d| d.bg(cx.theme().accent))
             .child(div().w_4().when(item.kind == Kind::Task, |d| {
-                d.child(
+                d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(
                     Checkbox::new(("done", ix))
                         .checked(item.done)
                         .on_click(cx.listener(move |this, done: &bool, _, cx| this.set_done(id, *done, cx))),
@@ -509,7 +515,12 @@ impl Workspace {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(div().truncate().child(item.title.clone()))
+                    .child(
+                        div()
+                            .truncate()
+                            .when(item.done, |d| d.line_through().text_color(muted))
+                            .child(item.title.clone()),
+                    )
                     .when(!preview.is_empty(), |d| {
                         d.child(div().text_xs().text_color(muted).truncate().child(preview))
                     }),
