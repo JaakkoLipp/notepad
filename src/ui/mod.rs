@@ -1,8 +1,9 @@
 mod chat;
 mod editor;
+mod sidebar;
 mod style;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -26,11 +27,12 @@ use crate::jobs;
 use crate::store::{Item, Job, Kind, NewItem, Patch, STAMP, Store, View};
 use chat::Chat;
 use editor::{Editor, EditorEvent};
+use sidebar::VIEWS;
 use style::{heading, icon_button, keys};
 
-actions!(notepad, [FocusCapture, ToggleSidebar, ToggleChat, ToggleBrief, QuickFind]);
+const FILING: &str = "Filing your inbox";
 
-const VIEWS: usize = 5;
+actions!(notepad, [FocusCapture, ToggleSidebar, ToggleChat, ToggleBrief, QuickFind]);
 
 pub fn run(cfg: Config, store: Store) {
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
@@ -73,6 +75,7 @@ pub struct Workspace {
     page: Page,
     items: Vec<Item>,
     areas: Vec<String>,
+    counts: HashMap<View, usize>,
     jobs: Vec<Job>,
     brief: Option<Item>,
     selected: Option<i64>,
@@ -129,6 +132,7 @@ impl Workspace {
             page: Page::Items(View::Today),
             items: Vec::new(),
             areas: Vec::new(),
+            counts: HashMap::new(),
             jobs: Vec::new(),
             brief: None,
             selected: None,
@@ -166,6 +170,10 @@ impl Workspace {
         }
         let areas = self.store.areas();
         self.areas = self.report(areas).unwrap_or_default();
+        let views = VIEWS.iter().map(|(_, _, view)| view.clone());
+        let areas = self.areas.iter().map(|area| View::Area(area.clone()));
+        self.counts =
+            views.chain(areas).filter_map(|v| Some((v.clone(), self.store.count(&v, today()).ok()?))).collect();
         let jobs = self.store.jobs();
         self.jobs = self.report(jobs).unwrap_or_default();
         let briefs = self.store.list(&View::Brief, today());
@@ -234,12 +242,12 @@ impl Workspace {
             return;
         }
         self.filing = true;
-        let run = self.background("Filing", agent::FILE_PROMPT, cx);
+        let run = self.background(FILING, agent::FILE_PROMPT, cx);
         cx.spawn(async move |this, cx| {
             let result = run.await;
             this.update(cx, |this, cx| {
                 this.filing = false;
-                this.finish("Filing", &result, cx);
+                this.finish(FILING, &result, cx);
                 if std::mem::take(&mut this.file_again) {
                     this.file_inbox(cx);
                 }
@@ -261,7 +269,8 @@ impl Workspace {
         if !self.running_jobs.insert(job.id) {
             return;
         }
-        let run = self.background(&job.name, &job.prompt, cx);
+        let label = format!("Running ‘{}’", job.name);
+        let run = self.background(&label, &job.prompt, cx);
         cx.spawn(async move |this, cx| {
             let result = run.await;
             this.update(cx, |this, cx| {
@@ -269,7 +278,7 @@ impl Workspace {
                 let recorded = this.store.record_run(job.id, &at, result.as_ref().err().map_or("ok", String::as_str));
                 this.report(recorded);
                 this.running_jobs.remove(&job.id);
-                this.finish(&job.name, &result, cx);
+                this.finish(&label, &result, cx);
             })
             .ok();
         })
@@ -379,50 +388,6 @@ impl Workspace {
             *item = updated;
         }
         cx.notify();
-    }
-
-    fn sidebar(&self, cx: &mut Context<Self>) -> Div {
-        let views = [
-            ("Today", View::Today),
-            ("Upcoming", View::Upcoming),
-            ("Inbox", View::Inbox),
-            ("Notes", View::Notes),
-            ("Tasks", View::Tasks),
-        ];
-        let mut entries: Vec<(String, Page)> =
-            views.into_iter().map(|(label, view)| (label.to_string(), Page::Items(view))).collect();
-        entries.extend(self.areas.iter().map(|a| (a.clone(), Page::Items(View::Area(a.clone())))));
-        entries.push(("Jobs".into(), Page::Jobs));
-        let mut navs: Vec<_> =
-            entries.into_iter().enumerate().map(|(ix, (label, page))| self.nav(ix, label, page, cx)).collect();
-        let jobs = navs.pop();
-        let areas = navs.split_off(VIEWS);
-        v_flex()
-            .w(px(200.))
-            .h_full()
-            .p_3()
-            .gap_1()
-            .bg(cx.theme().sidebar)
-            .border_r_1()
-            .border_color(cx.theme().sidebar_border)
-            .children(navs)
-            .when(!areas.is_empty(), |d| d.child(heading("Areas", cx)).children(areas))
-            .child(div().flex_1())
-            .children(jobs)
-    }
-
-    fn nav(&self, ix: usize, label: String, page: Page, cx: &mut Context<Self>) -> Stateful<Div> {
-        let active = self.page == page;
-        div()
-            .id(("nav", ix))
-            .px_3()
-            .py_1()
-            .rounded(px(6.))
-            .cursor_pointer()
-            .hover(|d| d.bg(cx.theme().sidebar_accent))
-            .when(active, |d| d.bg(cx.theme().sidebar_accent))
-            .child(label)
-            .on_click(cx.listener(move |this, _, _, cx| this.go(page.clone(), cx)))
     }
 
     fn list(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -581,11 +546,6 @@ impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title_bar = self.title_bar(cx);
         let theme = cx.theme();
-        let status = match (self.busy.is_empty(), &self.error) {
-            (false, _) => format!("{}…", self.busy.join(", ")).into(),
-            (true, Some(e)) => e.clone(),
-            (true, None) => SharedString::default(),
-        };
         v_flex()
             .size_full()
             .bg(theme.background)
@@ -604,8 +564,7 @@ impl Render for Workspace {
                     .gap_3()
                     .border_b_1()
                     .border_color(theme.border)
-                    .child(div().flex_1().child(Input::new(&self.capture)))
-                    .child(div().max_w(px(320.)).truncate().text_xs().text_color(theme.muted_foreground).child(status)),
+                    .child(div().flex_1().child(Input::new(&self.capture))),
             )
             .child(
                 h_flex()
