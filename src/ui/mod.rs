@@ -1,5 +1,7 @@
+mod brief;
 mod chat;
 mod editor;
+mod jobs;
 mod page;
 mod sidebar;
 mod style;
@@ -9,12 +11,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use chrono::{Local, NaiveDate};
-use gpui_kit::base::{Disableable, Selectable};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::base::Selectable;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::text::TextView;
 use gpui_kit::component::theme::Theme;
 
 use gpui_kit::assets::IconName;
@@ -24,7 +24,7 @@ use gpui_kit::*;
 
 use crate::agent::{self, Event};
 use crate::config::Config;
-use crate::jobs;
+use crate::jobs::is_due;
 use crate::store::{Item, Job, Kind, NewItem, Patch, STAMP, Store, View};
 use chat::Chat;
 use editor::{Editor, EditorEvent};
@@ -270,7 +270,7 @@ impl Workspace {
 
     fn run_due_jobs(&mut self, cx: &mut Context<Self>) {
         let now = Local::now().naive_local();
-        let due: Vec<Job> = self.jobs.iter().filter(|j| jobs::is_due(j, now)).cloned().collect();
+        let due: Vec<Job> = self.jobs.iter().filter(|j| is_due(j, now)).cloned().collect();
         for job in due {
             self.run_job(job, cx);
         }
@@ -423,79 +423,6 @@ impl Workspace {
             *item = updated;
         }
         cx.notify();
-    }
-
-    fn brief_column(&self, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
-        let content = match &self.brief {
-            Some(brief) => TextView::markdown("brief", brief.body.clone()).into_any_element(),
-            None => div()
-                .text_color(theme.muted_foreground)
-                .child("No brief yet. It arrives at 06:30, or ask the agent for one.")
-                .into_any_element(),
-        };
-        v_flex()
-            .w(px(380.))
-            .h_full()
-            .border_l_1()
-            .border_color(theme.border)
-            .bg(theme.sidebar)
-            .child(
-                div()
-                    .px_4()
-                    .py_2()
-                    .text_color(theme.muted_foreground)
-                    .child(self.brief.as_ref().map_or("Brief".to_string(), |b| b.title.clone())),
-            )
-            .child(v_flex().flex_1().min_h_0().px_4().pb_4().overflow_y_scrollbar().child(content))
-    }
-
-    fn jobs_page(&self, cx: &mut Context<Self>) -> Div {
-        let muted = cx.theme().muted_foreground;
-        let rows = self.jobs.iter().enumerate().map(|(ix, job)| {
-            let (id, running) = (job.id, self.running_jobs.contains(&job.id));
-            let last = match (&job.last_run, &job.last_status) {
-                (Some(at), Some(status)) => format!("last run {} · {status}", at.replace('T', " ")),
-                _ => "not run yet".into(),
-            };
-            let job_to_run = job.clone();
-            h_flex()
-                .px_3()
-                .py_2()
-                .gap_3()
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(job.name.clone())
-                        .child(div().text_xs().text_color(muted).child(format!("{} · {last}", job.schedule)))
-                        .child(div().text_xs().text_color(muted).truncate().child(job.prompt.clone())),
-                )
-                .child(
-                    Button::new(("run", ix))
-                        .ghost()
-                        .label(if running { "Running…" } else { "Run" })
-                        .disabled(running)
-                        .on_click(cx.listener(move |this, _, _, cx| this.run_job(job_to_run.clone(), cx))),
-                )
-                .child(
-                    Button::new(("remove", ix))
-                        .ghost()
-                        .label("Remove")
-                        .on_click(cx.listener(move |this, _, _, cx| this.remove_job(id, cx))),
-                )
-        });
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .px_4()
-            .py_3()
-            .gap_1()
-            .when(self.jobs.is_empty(), |d| {
-                d.child(div().m_auto().text_color(muted).child("No scheduled jobs. Ask the agent to schedule one."))
-            })
-            .children(rows)
     }
 }
 
