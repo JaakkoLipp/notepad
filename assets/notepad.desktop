@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Notepad
+Comment=Calm place to dump ideas and tasks
+Exec=notepad
+Icon=notepad
+Categories=Utility;TextEditor;Office;
+Keywords=notes;tasks;todo;ideas;

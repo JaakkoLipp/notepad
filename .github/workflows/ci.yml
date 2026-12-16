@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   build:
@@ -30,3 +31,31 @@ jobs:
         with:
           name: notepad-${{ runner.os }}
           path: target/release/notepad
+
+  appimage:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    # Build against glibc 2.35 so the AppImage also runs on Ubuntu 22.04 and newer.
+    container: ubuntu:22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: >-
+          apt-get update && apt-get install -y --no-install-recommends build-essential curl wget git
+          libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev libvulkan-dev
+          libfontconfig-dev libfreetype-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --locked
+      - name: Build AppImage
+        run: |-
+          wget -q https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          chmod +x linuxdeploy-x86_64.AppImage
+          ./linuxdeploy-x86_64.AppImage --appimage-extract-and-run \
+            --appdir AppDir \
+            --executable target/release/notepad \
+            --desktop-file assets/notepad.desktop \
+            --icon-file assets/notepad.png \
+            --output appimage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: notepad-x86_64.AppImage
+          path: Notepad-*.AppImage
