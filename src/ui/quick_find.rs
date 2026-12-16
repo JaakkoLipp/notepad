@@ -108,7 +108,7 @@ impl Workspace {
     pub(super) fn quick_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let views = VIEWS.iter().map(|(_, _, view)| Page::Items(view.clone()));
         let areas = self.areas.iter().map(|area| Page::Items(View::Area(area.clone())));
-        let pages = views.chain(areas).chain([Page::Jobs]).collect();
+        let pages = views.chain(areas).chain([Page::Items(View::Deleted), Page::Jobs]).collect();
         let finder = cx.new(|cx| QuickFind::new(self.store.clone(), pages, window, cx));
         self.finder = Some(cx.subscribe_in(&finder, window, |this, _, event, window, cx| match event {
             QuickFindEvent::Go(page) => {

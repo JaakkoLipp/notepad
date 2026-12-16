@@ -1,22 +1,23 @@
-use chrono::{Local, NaiveDate};
+use chrono::{Local, NaiveDate, NaiveDateTime};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, StyledExt, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::sidebar::VIEWS;
-use super::style::{area_tag, empty_state, heading, keys};
+use super::style::{area_tag, empty_state, heading, icon_button, keys};
 use super::{Page, Workspace, today};
 use crate::markdown::plain;
-use crate::store::{Item, Kind, View};
+use crate::store::{Item, Kind, STAMP, View};
 
 pub(super) fn page_title(page: &Page) -> (IconName, String) {
     match page {
         Page::Items(View::Area(area)) => (IconName::Hash, area.clone()),
+        Page::Items(View::Deleted) => (IconName::Trash, "Recently deleted".into()),
         Page::Items(view) => VIEWS
             .iter()
             .find(|(_, _, v)| v == view)
@@ -39,7 +40,7 @@ impl Workspace {
             .gap_4()
             .map(|d| if self.editor.is_some() { d } else { d.max_w(px(760.)).mx_auto() })
             .child(self.header(cx))
-            .when(self.page != Page::Jobs, |d| d.child(self.capture_card(cx)))
+            .when(!matches!(self.page, Page::Jobs | Page::Items(View::Deleted)), |d| d.child(self.capture_card(cx)))
             .child(content);
         div()
             .h_full()
@@ -58,6 +59,7 @@ impl Workspace {
             Page::Items(View::Inbox) if n(&View::Inbox) == 0 => "All filed".into(),
             Page::Items(View::Inbox) => format!("{} waiting to be filed", n(&View::Inbox)),
             Page::Items(View::Notes) => plural(n(&View::Notes), "note", "notes"),
+            Page::Items(View::Deleted) => "Removed for good after 30 days".into(),
             Page::Items(view) => format!("{} open", n(view)),
             Page::Jobs => plural(self.jobs.len(), "scheduled prompt", "scheduled prompts"),
         };
@@ -129,7 +131,10 @@ impl Workspace {
                 rows.push(heading(key.clone().unwrap_or_default(), cx).into_any_element());
                 group = key;
             }
-            rows.push(self.row(ix, item, view, today, cx).into_any_element());
+            rows.push(match view {
+                View::Deleted => self.deleted_row(ix, item, cx).into_any_element(),
+                _ => self.row(ix, item, view, today, cx).into_any_element(),
+            });
         }
         if rows.is_empty() {
             let (icon, title, hint) = match view {
@@ -158,6 +163,66 @@ impl Workspace {
             return empty_state(icon, title, &hint, cx).into_any_element();
         }
         v_flex().gap_px().children(rows).into_any_element()
+    }
+
+    fn deleted_row(&self, ix: usize, item: &Item, cx: &mut Context<Self>) -> Div {
+        let id = item.id;
+        let title = if item.title.trim().is_empty() { "Untitled".to_string() } else { item.title.clone() };
+        let deleted = NaiveDateTime::parse_from_str(item.deleted.as_deref().unwrap_or_default(), STAMP)
+            .map(|t| t.format("Deleted %-d %b, %H:%M").to_string())
+            .unwrap_or_default();
+        let restore = icon_button(("restore", ix), IconName::RotateCcw, "Restore").on_click(cx.listener(
+            move |this, _, _, cx| {
+                let restored = this.store.undelete(id);
+                this.report(restored);
+                this.reload(cx);
+            },
+        ));
+        let purge = icon_button(("purge", ix), IconName::Trash, "Delete forever").on_click({
+            let title = title.clone();
+            cx.listener(move |this, _, window, cx| this.confirm_purge(id, &title, window, cx))
+        });
+        let icon = match item.kind {
+            Kind::Task => IconName::CircleCheck,
+            Kind::Event => IconName::Clock,
+            Kind::Inbox => IconName::Inbox,
+            Kind::Note | Kind::Brief => IconName::StickyNote,
+        };
+        let muted = cx.theme().muted_foreground;
+        h_flex()
+            .px_3()
+            .py_2()
+            .gap_3()
+            .text_color(muted)
+            .child(h_flex().w(px(18.)).flex_shrink_0().justify_center().child(Icon::new(icon).size_4()))
+            .child(
+                v_flex().flex_1().min_w_0().child(div().truncate().child(title)).child(div().text_xs().child(deleted)),
+            )
+            .child(restore)
+            .child(purge)
+    }
+
+    fn confirm_purge(&mut self, id: i64, title: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (workspace, description) = (cx.entity().downgrade(), format!("‘{title}’ can't be restored."));
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let workspace = workspace.clone();
+            alert
+                .title("Delete forever?")
+                .description(description.clone())
+                .show_cancel(true)
+                .ok_text("Delete forever")
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    workspace
+                        .update(cx, |this, cx| {
+                            let purged = this.store.purge(id);
+                            this.report(purged);
+                            this.reload(cx);
+                        })
+                        .ok();
+                    true
+                })
+        });
     }
 
     fn row(&self, ix: usize, item: &Item, view: &View, today: NaiveDate, cx: &mut Context<Self>) -> Stateful<Div> {

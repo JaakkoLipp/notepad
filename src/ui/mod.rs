@@ -213,7 +213,7 @@ impl Workspace {
         }
         let areas = self.store.areas();
         self.areas = self.report(areas).unwrap_or_default();
-        let views = VIEWS.iter().map(|(_, _, view)| view.clone());
+        let views = VIEWS.iter().map(|(_, _, view)| view.clone()).chain([View::Deleted]);
         let areas = self.areas.iter().map(|area| View::Area(area.clone()));
         self.counts =
             views.chain(areas).filter_map(|v| Some((v.clone(), self.store.count(&v, today()).ok()?))).collect();
