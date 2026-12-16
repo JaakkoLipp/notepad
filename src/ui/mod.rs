@@ -26,9 +26,9 @@ use gpui_kit::component::{ActiveTheme, Icon, TitleBar, WindowExt, h_flex, v_flex
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::agent;
 use crate::config::Config;
 use crate::store::{Item, Job, Kind, NewItem, Patch, STAMP, Store, View};
+use crate::{agent, export};
 use chat::Chat;
 use editor::{Editor, EditorEvent};
 use sidebar::VIEWS;
@@ -396,6 +396,17 @@ impl Workspace {
             ext: Some(format!("{JOURNAL}{}", now.format("%Y-%m-%d"))),
         });
         self.open_added(id, window, cx);
+    }
+
+    fn export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dir = dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default().join("Notepad");
+        let exported = export::export(&self.store, &dir);
+        if let Some(n) = self.report(exported) {
+            let message = format!("Exported {n} {} to {}", if n == 1 { "note" } else { "notes" }, dir.display());
+            window.push_notification(Notification::new().message(message).autohide(true), cx);
+        }
+        self.focus_capture(window, cx);
+        cx.notify();
     }
 
     fn open_added(&mut self, id: anyhow::Result<i64>, window: &mut Window, cx: &mut Context<Self>) {
