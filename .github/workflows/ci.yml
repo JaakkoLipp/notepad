@@ -72,3 +72,5 @@ jobs:
           gh release create "${GITHUB_REF_NAME}" notepad-x86_64.AppImage
           --title "notepad ${GITHUB_REF_NAME#v}"
           --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
