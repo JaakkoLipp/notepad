@@ -1,0 +1,104 @@
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
+use gpui_kit::component::{ActiveTheme, Icon};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use super::Page;
+use super::page::page_title;
+use crate::store::{Item, Kind, Store};
+
+const LIMIT: usize = 20;
+
+pub enum QuickFindEvent {
+    Go(Page),
+    Open(i64),
+    Cancel,
+}
+
+pub struct QuickFind {
+    store: Rc<Store>,
+    pages: Vec<Page>,
+    items: Vec<Item>,
+    state: Entity<CommandState>,
+}
+
+impl EventEmitter<QuickFindEvent> for QuickFind {}
+
+impl QuickFind {
+    pub fn new(store: Rc<Store>, pages: Vec<Page>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let state = cx.new(|cx| CommandState::new(window, cx));
+        let mut finder = Self { store, pages, items: Vec::new(), state };
+        finder.search("");
+        finder
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    fn search(&mut self, query: &str) {
+        self.items = self.store.search(query).unwrap_or_default().into_iter().take(LIMIT).collect();
+    }
+}
+
+fn kind_icon(kind: Kind) -> IconName {
+    match kind {
+        Kind::Inbox => IconName::Inbox,
+        Kind::Task => IconName::CircleCheck,
+        Kind::Note => IconName::StickyNote,
+        Kind::Event => IconName::Clock,
+        Kind::Brief => IconName::Newspaper,
+    }
+}
+
+impl Render for QuickFind {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pages = self.pages.iter().map(|page| {
+            let (icon, title) = page_title(page);
+            CommandItem::new().label(title).icon(Icon::new(icon))
+        });
+        let items = self.items.iter().map(|item| {
+            CommandItem::new()
+                .label(item.title.clone())
+                .icon(Icon::new(kind_icon(item.kind)))
+                .keywords([item.body.clone()])
+        });
+        let (on_query, on_confirm, on_cancel) =
+            (cx.entity().downgrade(), cx.entity().downgrade(), cx.entity().downgrade());
+        let muted = cx.theme().muted_foreground;
+        Command::new(&self.state)
+            .placeholder("Search or jump to…")
+            .bordered(false)
+            .max_h(px(360.))
+            .group(CommandGroup::new().label("Go to").items(pages))
+            .group(CommandGroup::new().label("Items").items(items))
+            .empty(move |_, _, _| div().p_4().text_sm().text_color(muted).child("No matches"))
+            .on_query(move |query, _, cx| {
+                on_query
+                    .update(cx, |this, cx| {
+                        this.search(query);
+                        cx.notify();
+                    })
+                    .ok();
+            })
+            .on_cancel(move |_, cx| {
+                on_cancel.update(cx, |_, cx| cx.emit(QuickFindEvent::Cancel)).ok();
+            })
+            .on_confirm(move |path, _, cx| {
+                on_confirm
+                    .update(cx, |this, cx| {
+                        let event = match path.section {
+                            0 => this.pages.get(path.row).cloned().map(QuickFindEvent::Go),
+                            _ => this.items.get(path.row).map(|item| QuickFindEvent::Open(item.id)),
+                        };
+                        if let Some(event) = event {
+                            cx.emit(event);
+                        }
+                    })
+                    .ok();
+            })
+    }
+}

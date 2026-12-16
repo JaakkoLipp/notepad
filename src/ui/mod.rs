@@ -3,6 +3,7 @@ mod chat;
 mod editor;
 mod jobs;
 mod page;
+mod quick_find;
 mod sidebar;
 mod style;
 
@@ -28,6 +29,7 @@ use crate::jobs::is_due;
 use crate::store::{Item, Job, Kind, NewItem, Patch, STAMP, Store, View};
 use chat::Chat;
 use editor::{Editor, EditorEvent};
+use quick_find::{QuickFind as Finder, QuickFindEvent};
 use sidebar::VIEWS;
 use style::{icon_button, keys};
 
@@ -81,6 +83,7 @@ pub struct Workspace {
     brief: Option<Item>,
     selected: Option<i64>,
     editor: Option<(Entity<Editor>, Subscription)>,
+    finder: Option<Subscription>,
     capture: Entity<InputState>,
     saved: Option<Task<()>>,
     chat: Entity<Chat>,
@@ -139,6 +142,7 @@ impl Workspace {
             brief: None,
             selected: None,
             editor: None,
+            finder: None,
             capture,
             saved: None,
             chat,
@@ -391,6 +395,50 @@ impl Workspace {
         cx.notify();
     }
 
+    fn quick_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let views = VIEWS.iter().map(|(_, _, view)| Page::Items(view.clone()));
+        let areas = self.areas.iter().map(|area| Page::Items(View::Area(area.clone())));
+        let pages = views.chain(areas).chain([Page::Jobs]).collect();
+        let finder = cx.new(|cx| Finder::new(self.store.clone(), pages, window, cx));
+        self.finder = Some(cx.subscribe_in(&finder, window, |this, _, event, window, cx| match event {
+            QuickFindEvent::Go(page) => {
+                window.close_dialog(cx);
+                this.go(page.clone(), cx);
+                this.focus_capture(window, cx);
+            }
+            QuickFindEvent::Open(id) => {
+                window.close_dialog(cx);
+                this.reveal(*id, window, cx);
+            }
+            QuickFindEvent::Cancel => this.focus_capture(window, cx),
+        }));
+        finder.update(cx, |finder, cx| finder.focus(window, cx));
+        window.open_dialog(cx, move |dialog, _, _| dialog.w(px(560.)).p_0().close_button(false).child(finder.clone()));
+    }
+
+    fn focus_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.capture.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    fn reveal(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let item = self.store.get(id);
+        let Some(item) = self.report(item) else {
+            return cx.notify();
+        };
+        let view = match item.kind {
+            Kind::Inbox => View::Inbox,
+            Kind::Task => View::Tasks,
+            Kind::Note => View::Notes,
+            Kind::Event => View::Upcoming,
+            Kind::Brief => {
+                self.show_brief = true;
+                return cx.notify();
+            }
+        };
+        self.go(Page::Items(view), cx);
+        self.open(id, window, cx);
+    }
+
     fn offer_undo(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
         let (store, workspace) = (self.store.clone(), cx.entity().downgrade());
         let note = Notification::new().message(format!("Deleted ‘{}’", item.title)).action(move |_, _, cx| {
@@ -434,12 +482,11 @@ impl Render for Workspace {
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .on_action(cx.listener(|this, _: &FocusCapture, window, cx| {
-                this.capture.update(cx, |input, cx| input.focus(window, cx))
-            }))
+            .on_action(cx.listener(|this, _: &FocusCapture, window, cx| this.focus_capture(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleChat, window, cx| this.toggle_chat(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleBrief, _, cx| this.toggle_brief(cx)))
+            .on_action(cx.listener(|this, _: &QuickFind, window, cx| this.quick_find(window, cx)))
             .child(title_bar)
             .child(
                 h_flex()
