@@ -1,5 +1,6 @@
 mod chat;
 mod editor;
+mod page;
 mod sidebar;
 mod style;
 
@@ -10,8 +11,7 @@ use std::time::Duration;
 use chrono::{Local, NaiveDate};
 use gpui_kit::base::{Disableable, Selectable};
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::theme::Theme;
@@ -28,7 +28,7 @@ use crate::store::{Item, Job, Kind, NewItem, Patch, STAMP, Store, View};
 use chat::Chat;
 use editor::{Editor, EditorEvent};
 use sidebar::VIEWS;
-use style::{heading, icon_button, keys};
+use style::{icon_button, keys};
 
 const FILING: &str = "Filing your inbox";
 
@@ -81,6 +81,7 @@ pub struct Workspace {
     selected: Option<i64>,
     editor: Option<(Entity<Editor>, Subscription)>,
     capture: Entity<InputState>,
+    saved: Option<Task<()>>,
     chat: Entity<Chat>,
     error: Option<SharedString>,
     busy: Vec<String>,
@@ -98,7 +99,7 @@ pub struct Workspace {
 
 impl Workspace {
     fn new(store: Rc<Store>, cfg: Config, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let capture = cx.new(|cx| InputState::new(window, cx).placeholder("Dump anything…"));
+        let capture = cx.new(|cx| InputState::new(window, cx).placeholder("Take a note, a task, an idea…"));
         capture.update(cx, |input, cx| input.focus(window, cx));
         let subscriptions = vec![
             cx.subscribe_in(&capture, window, |this, _, event, window, cx| {
@@ -138,6 +139,7 @@ impl Workspace {
             selected: None,
             editor: None,
             capture,
+            saved: None,
             chat,
             error: None,
             busy: Vec::new(),
@@ -199,6 +201,14 @@ impl Workspace {
             return cx.notify();
         }
         self.capture.update(cx, |input, cx| input.set_value("", window, cx));
+        self.saved = Some(cx.spawn(async |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            this.update(cx, |this, cx| {
+                this.saved = None;
+                cx.notify();
+            })
+            .ok();
+        }));
         self.reload(cx);
         self.arm_filing(cx);
     }
@@ -390,46 +400,6 @@ impl Workspace {
         cx.notify();
     }
 
-    fn list(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Page::Items(view) = &self.page else {
-            return self.jobs_page(cx).into_any_element();
-        };
-        let today = today();
-        let mut rows: Vec<AnyElement> = Vec::new();
-        let mut group = None;
-        for (ix, item) in self.items.iter().enumerate() {
-            let key = group_of(view, item, today);
-            if key.is_some() && key != group {
-                rows.push(heading(key.clone().unwrap_or_default(), cx).into_any_element());
-                group = key;
-            }
-            let due = item.due.as_deref().map(|due| match view {
-                View::Upcoming => due.split_once('T').map(|(_, time)| time.to_string()).unwrap_or_default(),
-                _ => when(due, today),
-            });
-            rows.push(self.row(ix, item, due, cx).into_any_element());
-        }
-        let empty = match view {
-            View::Inbox => "Inbox is clear.",
-            View::Today => "Nothing due today.",
-            View::Upcoming => "Nothing in the next two weeks.",
-            View::Notes => "No notes yet.",
-            View::Tasks => "No open tasks.",
-            View::Brief | View::Area(_) => "Nothing here.",
-        };
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .px_4()
-            .py_3()
-            .gap_1()
-            .overflow_y_scrollbar()
-            .when(rows.is_empty(), |d| d.child(div().m_auto().text_color(cx.theme().muted_foreground).child(empty)))
-            .children(rows)
-            .into_any_element()
-    }
-
     fn brief_column(&self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let content = match &self.brief {
@@ -502,44 +472,6 @@ impl Workspace {
             })
             .children(rows)
     }
-
-    fn row(&self, ix: usize, item: &Item, due: Option<String>, cx: &mut Context<Self>) -> Stateful<Div> {
-        let id = item.id;
-        let muted = cx.theme().muted_foreground;
-        let preview = item.body.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().to_string();
-        h_flex()
-            .id(("item", ix))
-            .px_3()
-            .py_2()
-            .gap_3()
-            .rounded(px(8.))
-            .cursor_pointer()
-            .hover(|d| d.bg(cx.theme().muted))
-            .when(self.selected == Some(id), |d| d.bg(cx.theme().accent))
-            .child(div().w_4().when(item.kind == Kind::Task, |d| {
-                d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(
-                    Checkbox::new(("done", ix))
-                        .checked(item.done)
-                        .on_click(cx.listener(move |this, done: &bool, _, cx| this.set_done(id, *done, cx))),
-                )
-            }))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .truncate()
-                            .when(item.done, |d| d.line_through().text_color(muted))
-                            .child(item.title.clone()),
-                    )
-                    .when(!preview.is_empty(), |d| {
-                        d.child(div().text_xs().text_color(muted).truncate().child(preview))
-                    }),
-            )
-            .children(due.map(|due| div().text_xs().text_color(muted).child(due)))
-            .on_click(cx.listener(move |this, _, window, cx| this.open(id, window, cx)))
-    }
 }
 
 impl Render for Workspace {
@@ -559,19 +491,10 @@ impl Render for Workspace {
             .child(title_bar)
             .child(
                 h_flex()
-                    .px_4()
-                    .py_2()
-                    .gap_3()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(div().flex_1().child(Input::new(&self.capture))),
-            )
-            .child(
-                h_flex()
                     .flex_1()
                     .min_h_0()
                     .when(self.show_sidebar, |d| d.child(self.sidebar(cx)))
-                    .child(self.list(cx))
+                    .child(self.page(cx))
                     .children(self.editor.as_ref().map(|(editor, _)| editor.clone()))
                     .when(self.show_brief, |d| d.child(self.brief_column(cx)))
                     .when(self.show_chat, |d| d.child(self.chat.clone())),
@@ -581,28 +504,4 @@ impl Render for Workspace {
 
 fn today() -> NaiveDate {
     Local::now().date_naive()
-}
-
-fn group_of(view: &View, item: &Item, today: NaiveDate) -> Option<String> {
-    match view {
-        View::Notes | View::Tasks => Some(item.area.clone().unwrap_or_else(|| "No area".into())),
-        View::Upcoming => item.due.as_deref().map(|due| day(&due[..10], today)),
-        _ => None,
-    }
-}
-
-fn day(date: &str, today: NaiveDate) -> String {
-    match date.parse::<NaiveDate>() {
-        Ok(d) if d == today => "Today".into(),
-        Ok(d) if d == today.succ_opt().unwrap_or(d) => "Tomorrow".into(),
-        Ok(d) => d.format("%a %-d %b").to_string(),
-        Err(_) => date.into(),
-    }
-}
-
-fn when(due: &str, today: NaiveDate) -> String {
-    match due.split_once('T') {
-        Some((date, time)) => format!("{} {time}", day(date, today)),
-        None => day(due, today),
-    }
 }
