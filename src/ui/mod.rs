@@ -1,5 +1,6 @@
 mod chat;
 mod editor;
+mod style;
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -12,8 +13,10 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::theme::{Theme, ThemeSet};
-use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
+use gpui_kit::component::theme::Theme;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{ActiveTheme, Icon, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -23,28 +26,31 @@ use crate::jobs;
 use crate::store::{Item, Job, Kind, NewItem, Patch, STAMP, Store, View};
 use chat::Chat;
 use editor::{Editor, EditorEvent};
+use style::{heading, icon_button, keys};
 
-actions!(notepad, [FocusCapture, ToggleSidebar, ToggleChat, ToggleBrief]);
+actions!(notepad, [FocusCapture, ToggleSidebar, ToggleChat, ToggleBrief, QuickFind]);
 
 const VIEWS: usize = 5;
 
 pub fn run(cfg: Config, store: Store) {
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+    gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
         gpui_kit::init(cx);
         cx.bind_keys([
             KeyBinding::new(shortcut("n"), FocusCapture, None),
             KeyBinding::new(shortcut("\\"), ToggleSidebar, None),
             KeyBinding::new(shortcut("j"), ToggleChat, None),
             KeyBinding::new(shortcut("b"), ToggleBrief, None),
+            KeyBinding::new(shortcut("k"), QuickFind, None),
         ]);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(None, size(px(1100.), px(720.)), cx)),
-            titlebar: Some(TitlebarOptions { title: Some("Notepad".into()), ..Default::default() }),
-            ..Default::default()
+            window_bounds: Some(WindowBounds::centered(None, size(px(1200.), px(760.)), cx)),
+            window_min_size: Some(size(px(720.), px(480.))),
+            titlebar: Some(TitlebarOptions { title: Some("Notepad".into()), ..TitleBar::title_bar_options() }),
+            ..TitleBar::window_options()
         };
         gpui_kit::open_window(options, cx, |window, cx| {
-            apply_theme(window, cx);
+            style::apply_theme(window, cx);
             cx.new(|cx| Workspace::new(Rc::new(store), cfg, window, cx))
         })
         .detach_and_log_err(cx);
@@ -53,15 +59,6 @@ pub fn run(cfg: Config, store: Store) {
 
 fn shortcut(key: &str) -> &'static str {
     format!("{}-{key}", if cfg!(target_os = "macos") { "cmd" } else { "ctrl" }).leak()
-}
-
-fn apply_theme(window: &mut Window, cx: &mut App) {
-    let set: ThemeSet = serde_json::from_str(include_str!("theme.json")).expect("valid theme.json");
-    let [light, dark]: [_; 2] = set.themes.try_into().expect("a light and a dark theme");
-    let theme = Theme::global_mut(cx);
-    theme.light_theme = Rc::new(light);
-    theme.dark_theme = Rc::new(dark);
-    Theme::change(window.appearance(), Some(window), cx);
 }
 
 #[derive(Clone, PartialEq)]
@@ -289,6 +286,56 @@ impl Workspace {
 
     fn toggle_brief(&mut self, cx: &mut Context<Self>) {
         self.show_brief = !self.show_brief;
+        cx.notify();
+    }
+
+    fn title_bar(&self, cx: &mut Context<Self>) -> TitleBar {
+        let theme = cx.theme();
+        let search = h_flex()
+            .id("quick-find")
+            .w(px(360.))
+            .h(px(26.))
+            .px_3()
+            .gap_2()
+            .rounded(px(8.))
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.border)
+            .text_sm()
+            .text_color(theme.muted_foreground)
+            .cursor_pointer()
+            .child(Icon::new(IconName::Search).size_4())
+            .child(div().flex_1().child("Search or jump to…"))
+            .child(div().text_xs().child(keys("K")))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(QuickFind), cx));
+        let toggle = |id: &'static str, icon, tip, on| icon_button(id, icon, tip).selected(on);
+        TitleBar::new().child(
+            h_flex()
+                .w_full()
+                .pr_2()
+                .justify_between()
+                .child(
+                    toggle("toggle-sidebar", IconName::PanelLeft, "Sidebar", self.show_sidebar)
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx))),
+                )
+                .child(search)
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            toggle("toggle-brief", IconName::Newspaper, "Brief", self.show_brief)
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_brief(cx))),
+                        )
+                        .child(
+                            toggle("toggle-chat", IconName::Sparkles, "Agent", self.show_chat)
+                                .on_click(cx.listener(|this, _, window, cx| this.toggle_chat(window, cx))),
+                        ),
+                ),
+        )
+    }
+
+    fn toggle_sidebar(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.show_sidebar = !self.show_sidebar;
         cx.notify();
     }
 
@@ -532,6 +579,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title_bar = self.title_bar(cx);
         let theme = cx.theme();
         let status = match (self.busy.is_empty(), &self.error) {
             (false, _) => format!("{}…", self.busy.join(", ")).into(),
@@ -545,35 +593,19 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &FocusCapture, window, cx| {
                 this.capture.update(cx, |input, cx| input.focus(window, cx))
             }))
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
-                this.show_sidebar = !this.show_sidebar;
-                cx.notify();
-            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleChat, window, cx| this.toggle_chat(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleBrief, _, cx| this.toggle_brief(cx)))
+            .child(title_bar)
             .child(
                 h_flex()
                     .px_4()
-                    .py_3()
+                    .py_2()
                     .gap_3()
                     .border_b_1()
                     .border_color(theme.border)
                     .child(div().flex_1().child(Input::new(&self.capture)))
-                    .child(div().max_w(px(320.)).truncate().text_xs().text_color(theme.muted_foreground).child(status))
-                    .child(
-                        Button::new("toggle-brief")
-                            .ghost()
-                            .label("Brief")
-                            .selected(self.show_brief)
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_brief(cx))),
-                    )
-                    .child(
-                        Button::new("toggle-chat")
-                            .ghost()
-                            .label("Agent")
-                            .selected(self.show_chat)
-                            .on_click(cx.listener(|this, _, window, cx| this.toggle_chat(window, cx))),
-                    ),
+                    .child(div().max_w(px(320.)).truncate().text_xs().text_color(theme.muted_foreground).child(status)),
             )
             .child(
                 h_flex()
@@ -586,10 +618,6 @@ impl Render for Workspace {
                     .when(self.show_chat, |d| d.child(self.chat.clone())),
             )
     }
-}
-
-fn heading(text: impl Into<SharedString>, cx: &App) -> Div {
-    div().pt_4().pb_1().px_3().text_xs().text_color(cx.theme().muted_foreground).child(text.into())
 }
 
 fn today() -> NaiveDate {
