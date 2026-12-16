@@ -127,6 +127,9 @@ impl Workspace {
                 View::Tasks => {
                     (IconName::CircleCheck, "No open tasks", "Anything to do lands here, grouped by area.".into())
                 }
+                View::Deleted => {
+                    (IconName::Trash, "Nothing deleted", "Deleted notes and tasks wait here for 30 days.".into())
+                }
                 View::Brief | View::Area(_) => (IconName::Hash, "Nothing open here", String::new()),
             };
             return empty_state(icon, title, &hint, cx).into_any_element();

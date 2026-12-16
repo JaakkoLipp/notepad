@@ -318,7 +318,7 @@ impl Workspace {
         let note = Notification::new().message(format!("Deleted ‘{}’", item.title)).action(move |_, _, cx| {
             let (store, item, workspace) = (store.clone(), item.clone(), workspace.clone());
             Button::new("undo").label("Undo").on_click(cx.listener(move |note, _, window, cx| {
-                let restored = store.restore(&item);
+                let restored = store.undelete(item.id);
                 workspace
                     .update(cx, |this, cx| {
                         this.report(restored);
