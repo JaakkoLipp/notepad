@@ -4,6 +4,7 @@ mod editor;
 mod jobs;
 mod page;
 mod quick_find;
+mod runs;
 mod sidebar;
 mod style;
 
@@ -23,13 +24,11 @@ use gpui_kit::component::{ActiveTheme, Icon, TitleBar, WindowExt, h_flex, v_flex
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::agent::{self, Event};
+use crate::agent;
 use crate::config::Config;
-use crate::jobs::is_due;
-use crate::store::{Item, Job, Kind, NewItem, Patch, STAMP, Store, View};
+use crate::store::{Item, Job, Kind, NewItem, Patch, Store, View};
 use chat::Chat;
 use editor::{Editor, EditorEvent};
-use quick_find::{QuickFind as Finder, QuickFindEvent};
 use sidebar::VIEWS;
 use style::{icon_button, keys};
 
@@ -66,6 +65,12 @@ fn shortcut(key: &str) -> &'static str {
     format!("{}-{key}", if cfg!(target_os = "macos") { "cmd" } else { "ctrl" }).leak()
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Panel {
+    Brief,
+    Agent,
+}
+
 #[derive(Clone, PartialEq)]
 enum Page {
     Items(View),
@@ -95,8 +100,7 @@ pub struct Workspace {
     running_jobs: HashSet<i64>,
     version: i64,
     show_sidebar: bool,
-    show_chat: bool,
-    show_brief: bool,
+    panel: Option<Panel>,
     _poll: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -129,6 +133,10 @@ impl Workspace {
         });
         if store.take_fresh().unwrap_or(false) {
             let _ = store.add_job("Morning brief", "30 6 * * *", agent::BRIEF_PROMPT);
+            let welcome = include_str!("welcome.md").to_string();
+            let title = "Welcome to Notepad".to_string();
+            let _ =
+                store.add(&NewItem { kind: Kind::Note, title, body: Some(welcome), area: None, due: None, ext: None });
         }
         let chat = cx.new(|cx| Chat::new(cfg.clone(), window, cx));
         let mut workspace = Self {
@@ -154,8 +162,7 @@ impl Workspace {
             running_jobs: HashSet::new(),
             version: 0,
             show_sidebar: true,
-            show_chat: false,
-            show_brief: false,
+            panel: None,
             _poll: poll,
             _subscriptions: subscriptions,
         };
@@ -218,98 +225,11 @@ impl Workspace {
         self.arm_filing(cx);
     }
 
-    fn background(&mut self, label: &str, prompt: &str, cx: &mut Context<Self>) -> Task<Result<(), String>> {
-        self.busy.push(label.to_string());
-        self.error = None;
-        cx.notify();
-        let events = agent::start(&self.cfg, &(agent::header(&self.cfg) + prompt), None);
-        cx.spawn(async move |_, _| {
-            let mut result = Err("the run ended without a result".to_string());
-            while let Ok(event) = events.recv().await {
-                if let Event::Done(done) = event {
-                    result = done;
-                }
-            }
-            result
-        })
-    }
-
-    fn finish(&mut self, label: &str, result: &Result<(), String>, cx: &mut Context<Self>) {
-        if let Some(ix) = self.busy.iter().position(|b| b == label) {
-            self.busy.remove(ix);
-        }
-        if let Err(e) = result {
-            self.error = Some(format!("{label}: {e}").into());
-        }
-        self.reload(cx);
-    }
-
-    fn arm_filing(&mut self, cx: &mut Context<Self>) {
-        self.file_timer = Some(cx.spawn(async |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(4)).await;
-            this.update(cx, |this, cx| this.file_inbox(cx)).ok();
-        }));
-    }
-
-    fn file_inbox(&mut self, cx: &mut Context<Self>) {
-        if self.filing {
-            self.file_again = true;
-            return;
-        }
-        self.filing = true;
-        let run = self.background(FILING, agent::FILE_PROMPT, cx);
-        cx.spawn(async move |this, cx| {
-            let result = run.await;
-            this.update(cx, |this, cx| {
-                this.filing = false;
-                this.finish(FILING, &result, cx);
-                if std::mem::take(&mut this.file_again) {
-                    this.file_inbox(cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn run_due_jobs(&mut self, cx: &mut Context<Self>) {
-        let now = Local::now().naive_local();
-        let due: Vec<Job> = self.jobs.iter().filter(|j| is_due(j, now)).cloned().collect();
-        for job in due {
-            self.run_job(job, cx);
-        }
-    }
-
-    fn run_job(&mut self, job: Job, cx: &mut Context<Self>) {
-        if !self.running_jobs.insert(job.id) {
-            return;
-        }
-        let label = format!("Running ‘{}’", job.name);
-        let run = self.background(&label, &job.prompt, cx);
-        cx.spawn(async move |this, cx| {
-            let result = run.await;
-            this.update(cx, |this, cx| {
-                let at = Local::now().format(STAMP).to_string();
-                let recorded = this.store.record_run(job.id, &at, result.as_ref().err().map_or("ok", String::as_str));
-                this.report(recorded);
-                this.running_jobs.remove(&job.id);
-                this.finish(&label, &result, cx);
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn toggle_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_chat = !self.show_chat;
-        if self.show_chat {
+    fn toggle(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel = (self.panel != Some(panel)).then_some(panel);
+        if self.panel == Some(Panel::Agent) {
             self.chat.update(cx, |chat, cx| chat.focus(window, cx));
         }
-        cx.notify();
-    }
-
-    fn toggle_brief(&mut self, cx: &mut Context<Self>) {
-        self.show_brief = !self.show_brief;
         cx.notify();
     }
 
@@ -347,12 +267,12 @@ impl Workspace {
                     h_flex()
                         .gap_1()
                         .child(
-                            toggle("toggle-brief", IconName::Newspaper, "Brief", self.show_brief)
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_brief(cx))),
+                            toggle("toggle-brief", IconName::Newspaper, "Brief", self.panel == Some(Panel::Brief))
+                                .on_click(cx.listener(|this, _, window, cx| this.toggle(Panel::Brief, window, cx))),
                         )
                         .child(
-                            toggle("toggle-chat", IconName::Sparkles, "Agent", self.show_chat)
-                                .on_click(cx.listener(|this, _, window, cx| this.toggle_chat(window, cx))),
+                            toggle("toggle-chat", IconName::Sparkles, "Agent", self.panel == Some(Panel::Agent))
+                                .on_click(cx.listener(|this, _, window, cx| this.toggle(Panel::Agent, window, cx))),
                         ),
                 ),
         )
@@ -361,12 +281,6 @@ impl Workspace {
     fn toggle_sidebar(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.show_sidebar = !self.show_sidebar;
         cx.notify();
-    }
-
-    fn remove_job(&mut self, id: i64, cx: &mut Context<Self>) {
-        let removed = self.store.remove_job(id);
-        self.report(removed);
-        self.reload(cx);
     }
 
     fn go(&mut self, page: Page, cx: &mut Context<Self>) {
@@ -395,48 +309,8 @@ impl Workspace {
         cx.notify();
     }
 
-    fn quick_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let views = VIEWS.iter().map(|(_, _, view)| Page::Items(view.clone()));
-        let areas = self.areas.iter().map(|area| Page::Items(View::Area(area.clone())));
-        let pages = views.chain(areas).chain([Page::Jobs]).collect();
-        let finder = cx.new(|cx| Finder::new(self.store.clone(), pages, window, cx));
-        self.finder = Some(cx.subscribe_in(&finder, window, |this, _, event, window, cx| match event {
-            QuickFindEvent::Go(page) => {
-                window.close_dialog(cx);
-                this.go(page.clone(), cx);
-                this.focus_capture(window, cx);
-            }
-            QuickFindEvent::Open(id) => {
-                window.close_dialog(cx);
-                this.reveal(*id, window, cx);
-            }
-            QuickFindEvent::Cancel => this.focus_capture(window, cx),
-        }));
-        finder.update(cx, |finder, cx| finder.focus(window, cx));
-        window.open_dialog(cx, move |dialog, _, _| dialog.w(px(560.)).p_0().close_button(false).child(finder.clone()));
-    }
-
     fn focus_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.capture.update(cx, |input, cx| input.focus(window, cx));
-    }
-
-    fn reveal(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        let item = self.store.get(id);
-        let Some(item) = self.report(item) else {
-            return cx.notify();
-        };
-        let view = match item.kind {
-            Kind::Inbox => View::Inbox,
-            Kind::Task => View::Tasks,
-            Kind::Note => View::Notes,
-            Kind::Event => View::Upcoming,
-            Kind::Brief => {
-                self.show_brief = true;
-                return cx.notify();
-            }
-        };
-        self.go(Page::Items(view), cx);
-        self.open(id, window, cx);
     }
 
     fn offer_undo(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
@@ -475,8 +349,9 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title_bar = self.title_bar(cx);
+        let crowded = self.editor.is_some() && self.panel.is_some() && window.viewport_size().width < px(1150.);
         let theme = cx.theme();
         v_flex()
             .size_full()
@@ -484,19 +359,22 @@ impl Render for Workspace {
             .text_color(theme.foreground)
             .on_action(cx.listener(|this, _: &FocusCapture, window, cx| this.focus_capture(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)))
-            .on_action(cx.listener(|this, _: &ToggleChat, window, cx| this.toggle_chat(window, cx)))
-            .on_action(cx.listener(|this, _: &ToggleBrief, _, cx| this.toggle_brief(cx)))
+            .on_action(cx.listener(|this, _: &ToggleChat, window, cx| this.toggle(Panel::Agent, window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleBrief, window, cx| this.toggle(Panel::Brief, window, cx)))
             .on_action(cx.listener(|this, _: &QuickFind, window, cx| this.quick_find(window, cx)))
             .child(title_bar)
             .child(
                 h_flex()
                     .flex_1()
                     .min_h_0()
-                    .when(self.show_sidebar, |d| d.child(self.sidebar(cx)))
+                    .when(self.show_sidebar && !crowded, |d| d.child(self.sidebar(cx)))
                     .child(self.page(cx))
                     .children(self.editor.as_ref().map(|(editor, _)| editor.clone()))
-                    .when(self.show_brief, |d| d.child(self.brief_column(cx)))
-                    .when(self.show_chat, |d| d.child(self.chat.clone())),
+                    .map(|d| match self.panel {
+                        Some(Panel::Brief) => d.child(self.brief_column(cx)),
+                        Some(Panel::Agent) => d.child(self.chat.clone()),
+                        None => d,
+                    }),
             )
     }
 }

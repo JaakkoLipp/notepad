@@ -41,8 +41,7 @@ impl Workspace {
             .child(content);
         div()
             .h_full()
-            .map(|d| if self.editor.is_some() { d.w(px(380.)).flex_shrink_0() } else { d.flex_1() })
-            .min_w_0()
+            .map(|d| if self.editor.is_some() { d.w(px(320.)).flex_shrink_0() } else { d.flex_1().min_w_0() })
             .overflow_y_scrollbar()
             .child(column)
             .into_any_element()
@@ -68,7 +67,7 @@ impl Workspace {
                 h_flex()
                     .gap_2()
                     .child(Icon::new(icon).size_6().text_color(muted))
-                    .child(div().text_2xl().font_semibold().truncate().child(title)),
+                    .child(div().min_w_0().text_2xl().font_semibold().truncate().child(title)),
             )
             .child(div().text_sm().text_color(muted).child(subtitle))
     }
@@ -93,7 +92,7 @@ impl Workspace {
             .border_color(theme.border)
             .shadow_sm()
             .child(Icon::new(IconName::Plus).text_color(theme.muted_foreground))
-            .child(div().flex_1().child(Input::new(&self.capture).appearance(false)))
+            .child(div().flex_1().min_w_0().child(Input::new(&self.capture).appearance(false)))
             .child(hint.text_xs())
     }
 
@@ -152,7 +151,7 @@ impl Workspace {
         });
         let late = item.kind == Kind::Task && !item.done && item.due.as_deref() < Some(today.to_string().as_str());
         let preview = item.body.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().to_string();
-        let show_area = matches!(view, View::Today | View::Upcoming);
+        let show_area = self.editor.is_none() && matches!(view, View::Today | View::Upcoming);
         h_flex()
             .id(("item", ix))
             .px_3()

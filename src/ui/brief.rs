@@ -40,8 +40,8 @@ impl Workspace {
         let date = self.brief.as_ref().and_then(|b| NaiveDateTime::parse_from_str(&b.created, STAMP).ok());
         let theme = cx.theme();
         v_flex()
-            .w(px(380.))
-            .flex_shrink_0()
+            .w(px(360.))
+            .min_w(px(280.))
             .h_full()
             .border_l_1()
             .border_color(theme.border)

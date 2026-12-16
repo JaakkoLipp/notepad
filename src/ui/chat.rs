@@ -256,8 +256,8 @@ impl Render for Chat {
         let theme = cx.theme();
         let name = self.cfg.cli.name();
         v_flex()
-            .w(px(380.))
-            .flex_shrink_0()
+            .w(px(360.))
+            .min_w(px(280.))
             .h_full()
             .border_l_1()
             .border_color(theme.border)

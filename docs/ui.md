@@ -42,8 +42,12 @@ Notes, as clear as Notion, and as alive as Discord.
 ```
 
 - **No item open:** the page is a centered column, 760 px at most.
-- **Item open:** the list narrows to 380 px and the note takes the rest of the width, as in Apple Notes.
-- **Brief and Agent:** 380 px columns on the right, as before.
+- **Item open:** the list is 320 px and the note takes the rest of the width (at least 300 px), as in
+  Apple Notes.
+- **Brief and Agent:** they share one panel on the right, so opening one closes the other. The panel is
+  360 px and narrows to 280 px when space is short.
+- **Narrow windows:** when an item and the panel are both open and the window is under 1150 px wide,
+  the sidebar steps aside until there is room.
 
 ## Parts
 

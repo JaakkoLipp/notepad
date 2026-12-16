@@ -2,13 +2,14 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
-use gpui_kit::component::{ActiveTheme, Icon};
+use gpui_kit::component::{ActiveTheme, Icon, WindowExt};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::Page;
 use super::page::page_title;
-use crate::store::{Item, Kind, Store};
+use super::sidebar::VIEWS;
+use super::{Page, Panel, Workspace};
+use crate::store::{Item, Kind, Store, View};
 
 const LIMIT: usize = 20;
 
@@ -100,5 +101,47 @@ impl Render for QuickFind {
                     })
                     .ok();
             })
+    }
+}
+
+impl Workspace {
+    pub(super) fn quick_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let views = VIEWS.iter().map(|(_, _, view)| Page::Items(view.clone()));
+        let areas = self.areas.iter().map(|area| Page::Items(View::Area(area.clone())));
+        let pages = views.chain(areas).chain([Page::Jobs]).collect();
+        let finder = cx.new(|cx| QuickFind::new(self.store.clone(), pages, window, cx));
+        self.finder = Some(cx.subscribe_in(&finder, window, |this, _, event, window, cx| match event {
+            QuickFindEvent::Go(page) => {
+                window.close_dialog(cx);
+                this.go(page.clone(), cx);
+                this.focus_capture(window, cx);
+            }
+            QuickFindEvent::Open(id) => {
+                window.close_dialog(cx);
+                this.reveal(*id, window, cx);
+            }
+            QuickFindEvent::Cancel => this.focus_capture(window, cx),
+        }));
+        finder.update(cx, |finder, cx| finder.focus(window, cx));
+        window.open_dialog(cx, move |dialog, _, _| dialog.w(px(560.)).p_0().close_button(false).child(finder.clone()));
+    }
+
+    pub(super) fn reveal(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let item = self.store.get(id);
+        let Some(item) = self.report(item) else {
+            return cx.notify();
+        };
+        let view = match item.kind {
+            Kind::Inbox => View::Inbox,
+            Kind::Task => View::Tasks,
+            Kind::Note => View::Notes,
+            Kind::Event => View::Upcoming,
+            Kind::Brief => {
+                self.panel = Some(Panel::Brief);
+                return cx.notify();
+            }
+        };
+        self.go(Page::Items(view), cx);
+        self.open(id, window, cx);
     }
 }

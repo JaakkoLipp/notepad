@@ -153,7 +153,7 @@ impl Render for Editor {
             .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Closed)));
         v_flex()
             .flex_1()
-            .min_w_0()
+            .min_w(px(300.))
             .h_full()
             .border_l_1()
             .border_color(theme.border)
