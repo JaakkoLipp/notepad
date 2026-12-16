@@ -3,7 +3,7 @@ use std::{path::Path, time::Duration};
 use anyhow::{Context, Result, bail};
 use chrono::{Days, Local, NaiveDate, NaiveDateTime};
 use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef};
-use rusqlite::{Connection, Row, params};
+use rusqlite::{Connection, Params, Row, params, params_from_iter};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -109,7 +109,7 @@ pub struct Patch {
     pub done: Option<bool>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum View {
     Inbox,
     Today,
@@ -154,36 +154,24 @@ impl Store {
     }
 
     pub fn list(&self, view: &View, today: NaiveDate) -> Result<Vec<Item>> {
-        let (t, end) = (today.to_string(), (today + Days::new(14)).to_string());
-        let (filter, order, args): (&str, &str, Vec<&dyn ToSql>) = match view {
-            View::Inbox => ("kind = 'inbox'", "created", vec![]),
-            View::Today => (
-                "NOT done AND ((kind = 'task' AND substr(due, 1, 10) <= ?1) OR (kind = 'event' AND substr(due, 1, 10) = ?1))",
-                "due",
-                vec![&t],
-            ),
-            View::Upcoming => (
-                "NOT done AND kind IN ('task', 'event') AND substr(due, 1, 10) BETWEEN ?1 AND ?2",
-                "due",
-                vec![&t, &end],
-            ),
-            View::Tasks => ("NOT done AND kind = 'task'", "area, due IS NULL, due", vec![]),
-            View::Notes => ("kind = 'note'", "area, updated DESC", vec![]),
-            View::Brief => ("kind = 'brief'", "created DESC", vec![]),
-            View::Area(area) => {
-                ("NOT done AND kind IN ('task', 'note', 'event') AND area = ?1", "kind, due IS NULL, due", vec![area])
-            }
-        };
-        self.items(&format!("WHERE {filter} ORDER BY {order}, id"), &args)
+        let (filter, order, args) = filter(view, today);
+        self.items(&format!("WHERE {filter} ORDER BY {order}, id"), params_from_iter(args))
+    }
+
+    pub fn count(&self, view: &View, today: NaiveDate) -> Result<usize> {
+        let (filter, _, args) = filter(view, today);
+        let sql = format!("SELECT COUNT(*) FROM items WHERE {filter}");
+        let count: i64 = self.0.query_row(&sql, params_from_iter(args), |r| r.get(0))?;
+        Ok(count as usize)
     }
 
     pub fn search(&self, query: &str) -> Result<Vec<Item>> {
         let like = format!("%{query}%");
-        self.items("WHERE title LIKE ?1 OR body LIKE ?1 ORDER BY updated DESC LIMIT 50", &[&like])
+        self.items("WHERE title LIKE ?1 OR body LIKE ?1 ORDER BY updated DESC LIMIT 50", [like])
     }
 
     pub fn get(&self, id: i64) -> Result<Item> {
-        self.items("WHERE id = ?1", &[&id])?.pop().with_context(|| format!("no item {id}"))
+        self.items("WHERE id = ?1", [id])?.pop().with_context(|| format!("no item {id}"))
     }
 
     pub fn areas(&self) -> Result<Vec<String>> {
@@ -245,6 +233,16 @@ impl Store {
         self.get(id)
     }
 
+    /// Puts a deleted item back under a new id, so it never overwrites a newer item.
+    pub fn restore(&self, item: &Item) -> Result<i64> {
+        self.0.execute(
+            "INSERT INTO items (kind, title, body, area, due, done, ext, created, updated)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![item.kind, item.title, item.body, item.area, item.due, item.done, item.ext, item.created, now()],
+        )?;
+        Ok(self.0.last_insert_rowid())
+    }
+
     pub fn delete(&self, id: i64) -> Result<()> {
         self.0.execute("DELETE FROM items WHERE id = ?1", [id])?;
         Ok(())
@@ -297,9 +295,32 @@ impl Store {
         Ok(())
     }
 
-    fn items(&self, clause: &str, args: &[&dyn ToSql]) -> Result<Vec<Item>> {
+    fn items(&self, clause: &str, args: impl Params) -> Result<Vec<Item>> {
         let mut stmt = self.0.prepare(&format!("SELECT {COLS} FROM items {clause}"))?;
         Ok(stmt.query_map(args, item)?.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+fn filter(view: &View, today: NaiveDate) -> (&'static str, &'static str, Vec<String>) {
+    let (t, end) = (today.to_string(), (today + Days::new(14)).to_string());
+    match view {
+        View::Inbox => ("kind = 'inbox'", "created", vec![]),
+        View::Today => (
+            "NOT done AND ((kind = 'task' AND substr(due, 1, 10) <= ?1) OR (kind = 'event' AND substr(due, 1, 10) = ?1))",
+            "due",
+            vec![t],
+        ),
+        View::Upcoming => {
+            ("NOT done AND kind IN ('task', 'event') AND substr(due, 1, 10) BETWEEN ?1 AND ?2", "due", vec![t, end])
+        }
+        View::Tasks => ("NOT done AND kind = 'task'", "area, due IS NULL, due", vec![]),
+        View::Notes => ("kind = 'note'", "area, updated DESC", vec![]),
+        View::Brief => ("kind = 'brief'", "created DESC", vec![]),
+        View::Area(area) => (
+            "NOT done AND kind IN ('task', 'note', 'event') AND area = ?1",
+            "kind, due IS NULL, due",
+            vec![area.clone()],
+        ),
     }
 }
 
@@ -401,6 +422,32 @@ mod tests {
         assert_eq!(i.due.as_deref(), Some("2026-12-16T10:00"));
         let i = s.update(id, &Patch { due: Some("".into()), ..Default::default() }).unwrap();
         assert_eq!(i.due, None);
+    }
+
+    #[test]
+    fn counts_match_lists() {
+        let s = Store::memory().unwrap();
+        s.add(&new(Kind::Task, "a", Some("2026-12-15"))).unwrap();
+        s.add(&new(Kind::Task, "b", Some("2026-12-14"))).unwrap();
+        s.add(&new(Kind::Note, "c", None)).unwrap();
+        for v in [View::Today, View::Upcoming, View::Inbox, View::Notes, View::Tasks] {
+            assert_eq!(s.count(&v, d("2026-12-15")).unwrap(), s.list(&v, d("2026-12-15")).unwrap().len());
+        }
+    }
+
+    #[test]
+    fn restore_keeps_newer_items() {
+        let s = Store::memory().unwrap();
+        let id = s.add(&NewItem { area: Some("Home".into()), ..new(Kind::Note, "old", None) }).unwrap();
+        let item = s.get(id).unwrap();
+        s.delete(id).unwrap();
+        s.add(&new(Kind::Note, "newer", None)).unwrap();
+        let back = s.get(s.restore(&item).unwrap()).unwrap();
+        assert_eq!(
+            (back.title.as_str(), back.area.as_deref(), back.created.as_str()),
+            ("old", Some("Home"), item.created.as_str())
+        );
+        assert_eq!(s.list(&View::Notes, d("2026-12-15")).unwrap().len(), 2);
     }
 
     #[test]
