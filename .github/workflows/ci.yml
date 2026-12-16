@@ -69,7 +69,7 @@ jobs:
         with:
           name: notepad-x86_64.AppImage
       - run: >-
-          gh release create "${GITHUB_REF_NAME}" notepad-x86_64.AppImage
+          gh release create "${GITHUB_REF_NAME}" Notepad-*.AppImage
           --title "notepad ${GITHUB_REF_NAME#v}"
           --generate-notes
         env:
