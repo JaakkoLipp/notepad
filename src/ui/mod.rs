@@ -12,12 +12,13 @@ use chrono::{Local, NaiveDate};
 use gpui_kit::base::{Disableable, Selectable};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::theme::Theme;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme, Icon, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, TitleBar, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -371,17 +372,41 @@ impl Workspace {
     }
 
     fn open(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(item) = self.items.iter().find(|i| i.id == id) else {
-            return;
+        let item = self.store.get(id);
+        let Some(item) = self.report(item) else {
+            return cx.notify();
         };
         let editor = cx.new(|cx| Editor::new(self.store.clone(), item, window, cx));
-        let subscription = cx.subscribe(&editor, |this, _, event, cx| match event {
+        let subscription = cx.subscribe_in(&editor, window, |this, _, event, window, cx| match event {
             EditorEvent::Changed => this.reload(cx),
             EditorEvent::Closed => this.close(cx),
+            EditorEvent::Deleted(item) => {
+                this.close(cx);
+                this.reload(cx);
+                this.offer_undo(item.clone(), window, cx);
+            }
         });
         self.selected = Some(id);
         self.editor = Some((editor, subscription));
         cx.notify();
+    }
+
+    fn offer_undo(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
+        let (store, workspace) = (self.store.clone(), cx.entity().downgrade());
+        let note = Notification::new().message(format!("Deleted ‘{}’", item.title)).action(move |_, _, cx| {
+            let (store, item, workspace) = (store.clone(), item.clone(), workspace.clone());
+            Button::new("undo").label("Undo").on_click(cx.listener(move |note, _, window, cx| {
+                let restored = store.restore(&item);
+                workspace
+                    .update(cx, |this, cx| {
+                        this.report(restored);
+                        this.reload(cx);
+                    })
+                    .ok();
+                note.dismiss(window, cx);
+            }))
+        });
+        window.push_notification(note.autohide(true), cx);
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
