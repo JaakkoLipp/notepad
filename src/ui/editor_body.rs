@@ -122,7 +122,7 @@ impl Editor {
             .flex_1()
             .min_h_0()
             .pb_6()
-            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+            .on_click(cx.listener(|_, event: &ClickEvent, window, cx| {
                 if event.click_count() >= 2 {
                     cx.defer_in(window, |this, window, cx| this.edit_selection(window, cx));
                 }

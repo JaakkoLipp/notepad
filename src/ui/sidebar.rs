@@ -75,7 +75,7 @@ impl Workspace {
             .child(h_flex().w_4().justify_center().text_color(theme.muted_foreground).child(icon))
             .child(div().flex_1().truncate().child(label.to_string()))
             .when(count > 0, |d| d.child(div().text_xs().text_color(theme.muted_foreground).child(count.to_string())))
-            .on_click(cx.listener(move |this, _, _, cx| this.go(page.clone(), cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.go(page.clone(), window, cx)))
     }
 
     fn activity(&self, cx: &mut Context<Self>) -> Option<Div> {

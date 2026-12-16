@@ -113,8 +113,7 @@ impl Workspace {
         self.finder = Some(cx.subscribe_in(&finder, window, |this, _, event, window, cx| match event {
             QuickFindEvent::Go(page) => {
                 window.close_dialog(cx);
-                this.go(page.clone(), cx);
-                this.focus_capture(window, cx);
+                this.go(page.clone(), window, cx);
             }
             QuickFindEvent::Open(id) => {
                 window.close_dialog(cx);
@@ -141,7 +140,7 @@ impl Workspace {
                 return cx.notify();
             }
         };
-        self.go(Page::Items(view), cx);
+        self.go(Page::Items(view), window, cx);
         self.open(id, window, cx);
     }
 }

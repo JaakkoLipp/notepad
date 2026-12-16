@@ -48,8 +48,10 @@ fn tag_colors(area: &str, cx: &App) -> (Hsla, Hsla) {
     (rgb(bg).into(), rgb(fg).into())
 }
 
+/// A mid-tone of the area's tag colours, for dots.
 pub fn area_color(area: &str, cx: &App) -> Hsla {
-    tag_colors(area, cx).1
+    let (bg, fg) = tag_colors(area, cx);
+    Hsla { l: (bg.l + fg.l) / 2., ..fg }
 }
 
 pub fn area_tag(area: &str, cx: &App) -> Tag {

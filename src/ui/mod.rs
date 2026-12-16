@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
-use chrono::{Local, NaiveDate};
+use chrono::{Local, NaiveDate, TimeDelta};
 use gpui_kit::base::Selectable;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
@@ -27,7 +27,7 @@ use gpui_kit::*;
 
 use crate::agent;
 use crate::config::Config;
-use crate::store::{Item, Job, Kind, NewItem, Patch, Store, View};
+use crate::store::{Item, Job, Kind, NewItem, Patch, STAMP, Store, View};
 use chat::Chat;
 use editor::{Editor, EditorEvent};
 use sidebar::VIEWS;
@@ -36,8 +36,9 @@ use style::{icon_button, keys};
 const FILING: &str = "Filing your inbox";
 /// Global shortcuts live in this context: a binding with none would outrank the editor's own.
 const CONTEXT: &str = "Workspace";
+const JOURNAL: &str = "journal:";
 
-actions!(notepad, [FocusCapture, ToggleSidebar, ToggleChat, ToggleBrief, QuickFind]);
+actions!(notepad, [FocusCapture, ToggleSidebar, ToggleChat, ToggleBrief, QuickFind, NewNote]);
 
 pub fn run(cfg: Config, store: Store) {
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
@@ -48,6 +49,7 @@ pub fn run(cfg: Config, store: Store) {
             KeyBinding::new(shortcut("j"), ToggleChat, Some(CONTEXT)),
             KeyBinding::new(shortcut("b"), ToggleBrief, Some(CONTEXT)),
             KeyBinding::new(shortcut("k"), QuickFind, Some(CONTEXT)),
+            KeyBinding::new(shortcut("shift-n"), NewNote, Some(CONTEXT)),
             KeyBinding::new("escape", Escape, Some(editor::CONTEXT)),
             KeyBinding::new(shortcut("e"), editor::ToggleMode, Some(editor::CONTEXT)),
             KeyBinding::new(shortcut("b"), editor::Bold, Some(editor_body::BODY)),
@@ -107,6 +109,7 @@ pub struct Workspace {
     file_timer: Option<Task<()>>,
     running_jobs: HashSet<i64>,
     version: i64,
+    reloading: Option<Task<()>>,
     show_sidebar: bool,
     panel: Option<Panel>,
     _poll: Task<()>,
@@ -125,11 +128,11 @@ impl Workspace {
             }),
             cx.observe_window_appearance(window, |_, window, cx| Theme::change(window.appearance(), Some(window), cx)),
         ];
-        let poll = cx.spawn(async |this, cx| {
+        let poll = cx.spawn_in(window, async |this, cx| {
             for tick in 0u64.. {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                let alive = this.update(cx, |this, cx| {
-                    this.poll(cx);
+                let alive = this.update_in(cx, |this, window, cx| {
+                    this.poll(window, cx);
                     if tick % 30 == 0 {
                         this.run_due_jobs(cx);
                     }
@@ -146,6 +149,7 @@ impl Workspace {
             let _ =
                 store.add(&NewItem { kind: Kind::Note, title, body: Some(welcome), area: None, due: None, ext: None });
         }
+        let _ = store.purge_deleted_before(&(Local::now() - TimeDelta::days(30)).format(STAMP).to_string());
         let chat = cx.new(|cx| Chat::new(cfg.clone(), window, cx));
         let mut workspace = Self {
             store,
@@ -169,6 +173,7 @@ impl Workspace {
             file_timer: None,
             running_jobs: HashSet::new(),
             version: 0,
+            reloading: None,
             show_sidebar: true,
             panel: None,
             _poll: poll,
@@ -200,13 +205,29 @@ impl Workspace {
         self.jobs = self.report(jobs).unwrap_or_default();
         let briefs = self.store.list(&View::Brief, today());
         self.brief = self.report(briefs).and_then(|b| b.into_iter().next());
-        self.version = self.store.data_version().unwrap_or_default();
         cx.notify();
     }
 
-    fn poll(&mut self, cx: &mut Context<Self>) {
-        if self.store.data_version().ok() != Some(self.version) {
-            self.reload(cx);
+    fn reload_soon(&mut self, cx: &mut Context<Self>) {
+        self.reloading = Some(cx.spawn(async |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(300)).await;
+            this.update(cx, |this, cx| this.reload(cx)).ok();
+        }));
+    }
+
+    /// Picks up changes from other processes, such as the agent's MCP server.
+    fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let version = self.store.data_version().unwrap_or_default();
+        if version == self.version {
+            return;
+        }
+        self.version = version;
+        self.reload(cx);
+        if let Some(editor) = self.editor.as_ref().map(|(editor, _)| editor.clone()) {
+            match self.store.get(editor.read(cx).id()) {
+                Ok(item) if item.deleted.is_none() => editor.update(cx, |editor, cx| editor.sync(item, window, cx)),
+                _ => self.close(window, cx),
+            }
         }
     }
 
@@ -291,30 +312,34 @@ impl Workspace {
         cx.notify();
     }
 
-    fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+    fn go(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
-        self.close(cx);
+        self.close(window, cx);
         self.reload(cx);
     }
 
     fn open(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.as_ref().is_some_and(|(editor, _)| editor.read(cx).id() == id) {
+            return;
+        }
         let item = self.store.get(id);
         let Some(item) = self.report(item) else {
             return cx.notify();
         };
+        self.drop_editor(cx);
         let editor = cx.new(|cx| Editor::new(self.store.clone(), item, window, cx));
         let subscription = cx.subscribe_in(&editor, window, |this, _, event, window, cx| match event {
-            EditorEvent::Changed => this.reload(cx),
-            EditorEvent::Closed => this.close(cx),
+            EditorEvent::Changed => this.reload_soon(cx),
+            EditorEvent::Closed => this.close(window, cx),
             EditorEvent::Deleted(item) => {
                 let deleted = this.store.delete(item.id);
                 if this.report(deleted).is_some() {
                     this.offer_undo(item.clone(), window, cx);
                 }
-                this.close(cx);
+                this.close(window, cx);
                 this.reload(cx);
             }
-            EditorEvent::Open(id) => this.show(*id, window, cx),
+            EditorEvent::Open(id) => this.open(*id, window, cx),
             EditorEvent::OpenTitle(title) => this.open_title(title, window, cx),
             EditorEvent::Ask { label, prompt } => {
                 this.panel = Some(Panel::Agent);
@@ -327,31 +352,41 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Opens the item beside the current list, or on its own page when the list doesn't hold it.
-    fn show(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        match self.items.iter().any(|item| item.id == id) {
-            true => self.open(id, window, cx),
-            false => self.reveal(id, window, cx),
-        }
+    fn open_title(&mut self, title: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let area = self.editor.as_ref().and_then(|(editor, _)| editor.read(cx).item.area.clone());
+        let new = NewItem { kind: Kind::Note, title: title.to_string(), body: None, area, due: None, ext: None };
+        let id = self.store.find_title(title).and_then(|found| found.map_or_else(|| self.store.add(&new), Ok));
+        self.open_added(id, window, cx);
     }
 
-    fn open_title(&mut self, title: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let found = self.store.find_title(title);
-        let id = match self.report(found) {
-            Some(Some(id)) => Some(id),
-            Some(None) => {
-                let area = self.editor.as_ref().and_then(|(editor, _)| editor.read(cx).item.area.clone());
-                let new =
-                    NewItem { kind: Kind::Note, title: title.to_string(), body: None, area, due: None, ext: None };
-                let added = self.store.add(&new);
-                self.report(added)
-            }
-            None => None,
+    fn new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let area = match &self.page {
+            Page::Items(View::Area(area)) => Some(area.clone()),
+            _ => None,
         };
-        match id {
+        let added =
+            self.store.add(&NewItem { kind: Kind::Note, title: String::new(), body: None, area, due: None, ext: None });
+        self.open_added(added, window, cx);
+    }
+
+    fn open_journal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = Local::now();
+        let id = self.store.ensure(&NewItem {
+            kind: Kind::Note,
+            title: now.format("%A %-d %B %Y").to_string(),
+            body: None,
+            area: Some("Journal".into()),
+            due: None,
+            ext: Some(format!("{JOURNAL}{}", now.format("%Y-%m-%d"))),
+        });
+        self.open_added(id, window, cx);
+    }
+
+    fn open_added(&mut self, id: anyhow::Result<i64>, window: &mut Window, cx: &mut Context<Self>) {
+        match self.report(id) {
             Some(id) => {
                 self.reload(cx);
-                self.show(id, window, cx);
+                self.open(id, window, cx);
             }
             None => cx.notify(),
         }
@@ -379,10 +414,25 @@ impl Workspace {
         window.push_notification(note.autohide(true), cx);
     }
 
-    fn close(&mut self, cx: &mut Context<Self>) {
-        self.selected = None;
-        self.editor = None;
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_editor(cx);
+        self.focus_capture(window, cx);
         cx.notify();
+    }
+
+    /// Lets go of the editor, discarding a note left with nothing in it.
+    fn drop_editor(&mut self, cx: &mut Context<Self>) {
+        let Some((editor, _)) = self.editor.take() else {
+            return;
+        };
+        self.selected = None;
+        let item = editor.read(cx).item.clone();
+        let journal = item.ext.as_deref().is_some_and(|ext| ext.starts_with(JOURNAL));
+        if item.kind == Kind::Note && item.body.trim().is_empty() && (journal || item.title.trim().is_empty()) {
+            let purged = self.store.purge(item.id);
+            self.report(purged);
+            self.reload(cx);
+        }
     }
 
     fn set_done(&mut self, id: i64, done: bool, cx: &mut Context<Self>) {
@@ -411,6 +461,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleChat, window, cx| this.toggle(Panel::Agent, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleBrief, window, cx| this.toggle(Panel::Brief, window, cx)))
             .on_action(cx.listener(|this, _: &QuickFind, window, cx| this.quick_find(window, cx)))
+            .on_action(cx.listener(|this, _: &NewNote, window, cx| this.new_note(window, cx)))
             .child(title_bar)
             .child(
                 h_flex()
