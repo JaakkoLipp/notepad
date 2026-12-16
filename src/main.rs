@@ -1,7 +1,9 @@
 mod agent;
 mod config;
+mod export;
 mod jobs;
 mod keep;
+mod markdown;
 mod mcp;
 mod store;
 mod ui;
@@ -17,6 +19,11 @@ fn main() -> anyhow::Result<()> {
     match std::env::args().nth(1).as_deref() {
         Some("mcp") => {
             tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(mcp::serve(store, cfg.feeds))
+        }
+        Some("export") => {
+            let dir = std::env::args().nth(2).context("usage: notepad export <folder>")?;
+            println!("Exported {} notes to {dir}.", export::export(&store, Path::new(&dir))?);
+            Ok(())
         }
         Some("import-keep") => {
             let dir = std::env::args().nth(2).context("usage: notepad import-keep <Takeout/Keep folder>")?;
