@@ -63,17 +63,18 @@ impl Chat {
         let text = self.input.read(cx).value().trim().to_string();
         if !text.is_empty() && self.running.is_none() {
             self.input.update(cx, |input, cx| input.set_value("", window, cx));
-            self.ask(text, cx);
+            self.ask(text.clone(), &text, cx);
         }
     }
 
-    fn ask(&mut self, text: String, cx: &mut Context<Self>) {
+    /// Sends `prompt` to the agent, showing `text` as the message.
+    pub(super) fn ask(&mut self, text: String, prompt: &str, cx: &mut Context<Self>) {
         if self.running.is_some() {
             return;
         }
         let prompt = match self.session {
-            None => agent::header(&self.cfg) + &text,
-            Some(_) => text.clone(),
+            None => agent::header(&self.cfg) + prompt,
+            Some(_) => prompt.to_string(),
         };
         self.entries.push(Entry::User { text, at: Local::now() });
         let events = agent::start(&self.cfg, &prompt, self.session.as_deref());
@@ -185,7 +186,7 @@ impl Chat {
                 .cursor_pointer()
                 .hover(|d| d.border_color(theme.muted_foreground))
                 .child(*text)
-                .on_click(cx.listener(move |this, _, _, cx| this.ask(text.to_string(), cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.ask(text.to_string(), text, cx)))
         });
         v_flex()
             .flex_1()

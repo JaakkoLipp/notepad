@@ -14,25 +14,49 @@ pub fn toggle_task(text: &str, marker: Range<usize>, checked: bool) -> Option<St
 
 /// Turns `[[Title]]` into a Markdown link to the `note:` URL of that title.
 pub fn wiki_links(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find("[[") {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 2..];
-        let title = after.find("]]").map(|end| &after[..end]);
-        match title.filter(|t| !t.is_empty() && !t.contains(['[', ']', '<', '>', '\n'])) {
-            Some(title) => {
-                out.push_str(&format!("[{title}](<{NOTE_LINK}{title}>)"));
-                rest = &after[title.len() + 2..];
-            }
-            None => {
-                out.push_str("[[");
-                rest = after;
+    let (mut out, mut last) = (String::with_capacity(text.len()), 0);
+    for (range, title) in links(text) {
+        out.push_str(&text[last..range.start]);
+        out.push_str(&format!("[{title}](<{NOTE_LINK}{title}>)"));
+        last = range.end;
+    }
+    out + &text[last..]
+}
+
+/// Maps an offset in `wiki_links(source)` back to `source`.
+pub fn source_offset(source: &str, offset: usize) -> usize {
+    let mut shift = 0;
+    for (range, title) in links(source) {
+        let start = range.start + shift;
+        if offset < start {
+            break;
+        }
+        let len = 2 * title.len() + NOTE_LINK.len() + 6;
+        if offset < start + len {
+            return (range.start + offset - start + 1).min(range.end);
+        }
+        shift += len - range.len();
+    }
+    offset - shift
+}
+
+/// The `[[Title]]` links in `text`, with their ranges.
+fn links(text: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        while let Some(start) = text[from..].find("[[").map(|i| from + i) {
+            let after = &text[start + 2..];
+            let title = after.find("]]").map(|end| &after[..end]);
+            match title.filter(|t| !t.is_empty() && !t.contains(['[', ']', '<', '>', '\n'])) {
+                Some(title) => {
+                    from = start + title.len() + 4;
+                    return Some((start..from, title));
+                }
+                None => from = start + 2,
             }
         }
-    }
-    out.push_str(rest);
-    out
+        None
+    })
 }
 
 pub fn line_start(text: &str, offset: usize) -> usize {
@@ -66,6 +90,16 @@ mod tests {
     #[test]
     fn skips_unsafe_wiki_titles() {
         assert_eq!(wiki_links("[[a<b]] [[c\nd]] [[]]"), "[[a<b]] [[c\nd]] [[]]");
+    }
+
+    #[test]
+    fn maps_rendered_offsets_back() {
+        let source = "See [[Bread]] and [[x [[A]] now\n- [ ] y";
+        let rendered = wiki_links(source);
+        for text in ["See", "Bread", " and [[x", " now", "[ ]", "y"] {
+            assert_eq!(source_offset(source, rendered.find(text).unwrap()), source.find(text).unwrap(), "{text}");
+        }
+        assert_eq!(source_offset(source, rendered.find("note:Bread").unwrap()), source.find(" and").unwrap());
     }
 
     #[test]

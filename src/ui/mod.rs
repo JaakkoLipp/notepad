@@ -1,6 +1,7 @@
 mod brief;
 mod chat;
 mod editor;
+mod editor_body;
 mod jobs;
 mod page;
 mod quick_find;
@@ -15,7 +16,7 @@ use std::time::Duration;
 use chrono::{Local, NaiveDate};
 use gpui_kit::base::Selectable;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::theme::Theme;
 
@@ -33,6 +34,8 @@ use sidebar::VIEWS;
 use style::{icon_button, keys};
 
 const FILING: &str = "Filing your inbox";
+/// Global shortcuts live in this context: a binding with none would outrank the editor's own.
+const CONTEXT: &str = "Workspace";
 
 actions!(notepad, [FocusCapture, ToggleSidebar, ToggleChat, ToggleBrief, QuickFind]);
 
@@ -40,11 +43,16 @@ pub fn run(cfg: Config, store: Store) {
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
         gpui_kit::init(cx);
         cx.bind_keys([
-            KeyBinding::new(shortcut("n"), FocusCapture, None),
-            KeyBinding::new(shortcut("\\"), ToggleSidebar, None),
-            KeyBinding::new(shortcut("j"), ToggleChat, None),
-            KeyBinding::new(shortcut("b"), ToggleBrief, None),
-            KeyBinding::new(shortcut("k"), QuickFind, None),
+            KeyBinding::new(shortcut("n"), FocusCapture, Some(CONTEXT)),
+            KeyBinding::new(shortcut("\\"), ToggleSidebar, Some(CONTEXT)),
+            KeyBinding::new(shortcut("j"), ToggleChat, Some(CONTEXT)),
+            KeyBinding::new(shortcut("b"), ToggleBrief, Some(CONTEXT)),
+            KeyBinding::new(shortcut("k"), QuickFind, Some(CONTEXT)),
+            KeyBinding::new("escape", Escape, Some(editor::CONTEXT)),
+            KeyBinding::new(shortcut("e"), editor::ToggleMode, Some(editor::CONTEXT)),
+            KeyBinding::new(shortcut("b"), editor::Bold, Some(editor_body::BODY)),
+            KeyBinding::new(shortcut("i"), editor::Italic, Some(editor_body::BODY)),
+            KeyBinding::new(shortcut("shift-l"), editor::Checklist, Some(editor_body::BODY)),
         ]);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = WindowOptions {
@@ -299,14 +307,54 @@ impl Workspace {
             EditorEvent::Changed => this.reload(cx),
             EditorEvent::Closed => this.close(cx),
             EditorEvent::Deleted(item) => {
+                let deleted = this.store.delete(item.id);
+                if this.report(deleted).is_some() {
+                    this.offer_undo(item.clone(), window, cx);
+                }
                 this.close(cx);
                 this.reload(cx);
-                this.offer_undo(item.clone(), window, cx);
+            }
+            EditorEvent::Open(id) => this.show(*id, window, cx),
+            EditorEvent::OpenTitle(title) => this.open_title(title, window, cx),
+            EditorEvent::Ask { label, prompt } => {
+                this.panel = Some(Panel::Agent);
+                this.chat.update(cx, |chat, cx| chat.ask(label.clone(), prompt, cx));
+                cx.notify();
             }
         });
         self.selected = Some(id);
         self.editor = Some((editor, subscription));
         cx.notify();
+    }
+
+    /// Opens the item beside the current list, or on its own page when the list doesn't hold it.
+    fn show(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        match self.items.iter().any(|item| item.id == id) {
+            true => self.open(id, window, cx),
+            false => self.reveal(id, window, cx),
+        }
+    }
+
+    fn open_title(&mut self, title: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let found = self.store.find_title(title);
+        let id = match self.report(found) {
+            Some(Some(id)) => Some(id),
+            Some(None) => {
+                let area = self.editor.as_ref().and_then(|(editor, _)| editor.read(cx).item.area.clone());
+                let new =
+                    NewItem { kind: Kind::Note, title: title.to_string(), body: None, area, due: None, ext: None };
+                let added = self.store.add(&new);
+                self.report(added)
+            }
+            None => None,
+        };
+        match id {
+            Some(id) => {
+                self.reload(cx);
+                self.show(id, window, cx);
+            }
+            None => cx.notify(),
+        }
     }
 
     fn focus_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -315,7 +363,7 @@ impl Workspace {
 
     fn offer_undo(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
         let (store, workspace) = (self.store.clone(), cx.entity().downgrade());
-        let note = Notification::new().message(format!("Deleted ‘{}’", item.title)).action(move |_, _, cx| {
+        let note = Notification::new().message("Moved to Recently deleted").action(move |_, _, cx| {
             let (store, item, workspace) = (store.clone(), item.clone(), workspace.clone());
             Button::new("undo").label("Undo").on_click(cx.listener(move |note, _, window, cx| {
                 let restored = store.undelete(item.id);
@@ -357,6 +405,7 @@ impl Render for Workspace {
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
+            .key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &FocusCapture, window, cx| this.focus_capture(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleChat, window, cx| this.toggle(Panel::Agent, window, cx)))
