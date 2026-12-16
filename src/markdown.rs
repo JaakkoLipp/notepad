@@ -59,6 +59,29 @@ fn links(text: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
     })
 }
 
+/// Markdown as plain text for previews: no heading or quote marks, bold or link brackets, and
+/// symbols for list and checklist items.
+pub fn plain(text: &str) -> String {
+    let lines = text.lines().map(|line| {
+        let line = line.trim_start().trim_start_matches(['#', '>']).trim_start();
+        let marks = [("- [ ] ", "☐ "), ("- [x] ", "☑ "), ("- [X] ", "☑ "), ("- ", "• "), ("* ", "• ")];
+        let (mark, line) =
+            marks.iter().find_map(|(md, mark)| Some((*mark, line.strip_prefix(md)?))).unwrap_or(("", line));
+        mark.to_string() + &line.replace("**", "").replace("[[", "").replace("]]", "")
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// How many checklist items are ticked, and how many there are.
+pub fn checklist(text: &str) -> (usize, usize) {
+    let marks = text.lines().filter_map(|line| line.trim_start().strip_prefix("- [")?.get(..2));
+    marks.fold((0, 0), |(done, all), mark| match mark {
+        "x]" | "X]" => (done + 1, all + 1),
+        " ]" => (done, all + 1),
+        _ => (done, all),
+    })
+}
+
 pub fn line_start(text: &str, offset: usize) -> usize {
     text.get(..offset).unwrap_or(text).rfind('\n').map_or(0, |i| i + 1)
 }
@@ -100,6 +123,18 @@ mod tests {
             assert_eq!(source_offset(source, rendered.find(text).unwrap()), source.find(text).unwrap(), "{text}");
         }
         assert_eq!(source_offset(source, rendered.find("note:Bread").unwrap()), source.find(" and").unwrap());
+    }
+
+    #[test]
+    fn previews_as_plain_text() {
+        let note = "## Loaf\n> keep **warm**\n- [ ] feed\n- [x] buy\n* see [[Gift ideas]]";
+        assert_eq!(plain(note), "Loaf\nkeep warm\n☐ feed\n☑ buy\n• see Gift ideas");
+    }
+
+    #[test]
+    fn counts_checklist_items() {
+        assert_eq!(checklist("- [x] a\n  - [ ] b\n- [X] c\n- [y] d\ntext"), (2, 3));
+        assert_eq!(checklist("no tasks"), (0, 0));
     }
 
     #[test]

@@ -3,6 +3,7 @@ mod chat;
 mod editor;
 mod editor_body;
 mod jobs;
+mod notes;
 mod page;
 mod quick_find;
 mod runs;
@@ -38,7 +39,7 @@ const FILING: &str = "Filing your inbox";
 const CONTEXT: &str = "Workspace";
 const JOURNAL: &str = "journal:";
 
-actions!(notepad, [FocusCapture, ToggleSidebar, ToggleChat, ToggleBrief, QuickFind, NewNote]);
+actions!(notepad, [FocusCapture, ToggleSidebar, ToggleChat, ToggleBrief, QuickFind, NewNote, PrevItem, NextItem]);
 
 pub fn run(cfg: Config, store: Store) {
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
@@ -50,6 +51,8 @@ pub fn run(cfg: Config, store: Store) {
             KeyBinding::new(shortcut("b"), ToggleBrief, Some(CONTEXT)),
             KeyBinding::new(shortcut("k"), QuickFind, Some(CONTEXT)),
             KeyBinding::new(shortcut("shift-n"), NewNote, Some(CONTEXT)),
+            KeyBinding::new("alt-up", PrevItem, Some(CONTEXT)),
+            KeyBinding::new("alt-down", NextItem, Some(CONTEXT)),
             KeyBinding::new("escape", Escape, Some(editor::CONTEXT)),
             KeyBinding::new(shortcut("e"), editor::ToggleMode, Some(editor::CONTEXT)),
             KeyBinding::new(shortcut("b"), editor::Bold, Some(editor_body::BODY)),
@@ -100,6 +103,8 @@ pub struct Workspace {
     editor: Option<(Entity<Editor>, Subscription)>,
     finder: Option<Subscription>,
     capture: Entity<InputState>,
+    notes_filter: Entity<InputState>,
+    by_recent: bool,
     saved: Option<Task<()>>,
     chat: Entity<Chat>,
     error: Option<SharedString>,
@@ -120,7 +125,16 @@ impl Workspace {
     fn new(store: Rc<Store>, cfg: Config, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let capture = cx.new(|cx| InputState::new(window, cx).placeholder("Take a note, a task, an idea…"));
         capture.update(cx, |input, cx| input.focus(window, cx));
+        let notes_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter notes"));
         let subscriptions = vec![
+            cx.subscribe_in(&notes_filter, window, |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    if let Some(id) = this.visible_items(cx).first().map(|item| item.id) {
+                        this.open(id, window, cx);
+                    }
+                }
+                _ => cx.notify(),
+            }),
             cx.subscribe_in(&capture, window, |this, _, event, window, cx| {
                 if let InputEvent::PressEnter { .. } = event {
                     this.capture(window, cx);
@@ -164,6 +178,8 @@ impl Workspace {
             editor: None,
             finder: None,
             capture,
+            notes_filter,
+            by_recent: false,
             saved: None,
             chat,
             error: None,
@@ -392,6 +408,18 @@ impl Workspace {
         }
     }
 
+    /// Opens the item `by` places before or after the open one, in the order the page draws.
+    fn step(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let items = self.visible_items(cx);
+        let next = match items.iter().position(|item| Some(item.id) == self.selected) {
+            Some(ix) => ix.checked_add_signed(by).and_then(|ix| items.get(ix)),
+            None => items.first(),
+        };
+        if let Some(id) = next.map(|item| item.id) {
+            self.open(id, window, cx);
+        }
+    }
+
     fn focus_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.capture.update(cx, |input, cx| input.focus(window, cx));
     }
@@ -462,6 +490,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleBrief, window, cx| this.toggle(Panel::Brief, window, cx)))
             .on_action(cx.listener(|this, _: &QuickFind, window, cx| this.quick_find(window, cx)))
             .on_action(cx.listener(|this, _: &NewNote, window, cx| this.new_note(window, cx)))
+            .on_action(cx.listener(|this, _: &PrevItem, window, cx| this.step(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &NextItem, window, cx| this.step(1, window, cx)))
             .child(title_bar)
             .child(
                 h_flex()

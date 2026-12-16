@@ -319,7 +319,9 @@ impl Render for Editor {
                     .px_8()
                     .pt_2()
                     .gap_3()
-                    .child(div().font_semibold().child(Input::new(&self.title).appearance(false).with_size(px(25.))))
+                    .child(div().font_semibold().child(
+                        Input::new(&self.title).appearance(false).with_size(px(25.)).h(px(34.)).line_height(px(30.)),
+                    ))
                     .child(
                         v_flex()
                             .child(property(IconName::Shapes, "Type", kind_menu, cx))

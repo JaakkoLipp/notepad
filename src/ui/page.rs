@@ -1,5 +1,6 @@
-use chrono::{Local, NaiveDate, NaiveDateTime};
+use chrono::{Local, NaiveDate};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::spinner::Spinner;
@@ -10,6 +11,7 @@ use gpui_kit::*;
 use super::sidebar::VIEWS;
 use super::style::{area_tag, empty_state, heading, keys};
 use super::{Page, Workspace, today};
+use crate::markdown::plain;
 use crate::store::{Item, Kind, View};
 
 pub(super) fn page_title(page: &Page) -> (IconName, String) {
@@ -26,7 +28,7 @@ pub(super) fn page_title(page: &Page) -> (IconName, String) {
 impl Workspace {
     pub(super) fn page(&self, cx: &mut Context<Self>) -> AnyElement {
         let content = match &self.page {
-            Page::Items(View::Notes) if !self.items.is_empty() => self.cards(cx),
+            Page::Items(View::Notes) if !self.items.is_empty() => self.notes(cx),
             Page::Items(view) => self.rows(view, cx),
             Page::Jobs => self.jobs_page(cx).into_any_element(),
         };
@@ -59,6 +61,26 @@ impl Workspace {
             Page::Items(view) => format!("{} open", n(view)),
             Page::Jobs => plural(self.jobs.len(), "scheduled prompt", "scheduled prompts"),
         };
+        let action = match &self.page {
+            Page::Items(View::Notes | View::Area(_)) => Some(
+                Button::new("new-note")
+                    .primary()
+                    .small()
+                    .icon(Icon::new(IconName::SquarePen))
+                    .when(self.editor.is_none(), |b| b.label("New note"))
+                    .tooltip(format!("New note  {}", keys("Shift N")))
+                    .on_click(cx.listener(|this, _, window, cx| this.new_note(window, cx))),
+            ),
+            Page::Items(View::Today) => Some(
+                Button::new("todays-note")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::NotebookPen))
+                    .label("Today's note")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_journal(window, cx))),
+            ),
+            _ => None,
+        };
         let muted = cx.theme().muted_foreground;
         v_flex()
             .pt_8()
@@ -67,7 +89,8 @@ impl Workspace {
                 h_flex()
                     .gap_2()
                     .child(Icon::new(icon).size_6().text_color(muted))
-                    .child(div().min_w_0().text_2xl().font_semibold().truncate().child(title)),
+                    .child(div().flex_1().min_w_0().text_2xl().font_semibold().truncate().child(title))
+                    .children(action),
             )
             .child(div().text_sm().text_color(muted).child(subtitle))
     }
@@ -153,7 +176,7 @@ impl Workspace {
             _ => Some(when(due, today)),
         });
         let late = item.kind == Kind::Task && !item.done && item.due.as_deref() < Some(today.to_string().as_str());
-        let preview = item.body.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().to_string();
+        let preview = plain(item.body.lines().find(|l| !l.trim().is_empty()).unwrap_or_default());
         let show_area = self.editor.is_none() && matches!(view, View::Today | View::Upcoming);
         h_flex()
             .id(("item", ix))
@@ -169,12 +192,12 @@ impl Workspace {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        div()
-                            .truncate()
-                            .when(item.done, |d| d.line_through().text_color(muted))
-                            .child(item.title.clone()),
-                    )
+                    .child(div().truncate().when(item.done, |d| d.line_through().text_color(muted)).map(|d| {
+                        match item.title.trim().is_empty() {
+                            true => d.text_color(muted).child("Untitled"),
+                            false => d.child(item.title.clone()),
+                        }
+                    }))
                     .when(!preview.is_empty(), |d| {
                         d.child(div().text_xs().text_color(muted).truncate().child(preview))
                     }),
@@ -213,53 +236,6 @@ impl Workspace {
                 cx.stop_propagation();
                 this.set_done(id, !done, cx);
             }))
-    }
-
-    fn cards(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut groups: Vec<(String, Vec<Stateful<Div>>)> = Vec::new();
-        for (ix, item) in self.items.iter().enumerate() {
-            let area = item.area.clone().unwrap_or_else(|| "No area".into());
-            if groups.last().is_none_or(|(last, _)| *last != area) {
-                groups.push((area, Vec::new()));
-            }
-            let card = self.card(ix, item, cx);
-            groups.last_mut().expect("pushed above").1.push(card);
-        }
-        let groups = groups.into_iter().map(|(area, cards)| {
-            v_flex().child(heading(area, cx).px_0()).child(h_flex().flex_wrap().gap_3().children(cards))
-        });
-        v_flex().gap_2().children(groups).into_any_element()
-    }
-
-    fn card(&self, ix: usize, item: &Item, cx: &mut Context<Self>) -> Stateful<Div> {
-        let theme = cx.theme();
-        let id = item.id;
-        let edited = NaiveDateTime::parse_from_str(&item.updated, crate::store::STAMP)
-            .map_or_else(|_| item.updated.clone(), |t| t.format("%-d %b").to_string());
-        v_flex()
-            .id(("card", ix))
-            .w(px(220.))
-            .h(px(172.))
-            .p_3()
-            .gap_2()
-            .rounded(px(12.))
-            .bg(theme.popover)
-            .border_1()
-            .border_color(if self.selected == Some(id) { theme.primary } else { theme.border })
-            .cursor_pointer()
-            .hover(|d| d.border_color(theme.muted_foreground))
-            .child(div().font_semibold().line_clamp(2).child(item.title.clone()))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .line_clamp(6)
-                    .child(item.body.clone()),
-            )
-            .child(div().text_xs().text_color(theme.muted_foreground).child(edited))
-            .on_click(cx.listener(move |this, _, window, cx| this.open(id, window, cx)))
     }
 }
 
