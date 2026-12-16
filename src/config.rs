@@ -10,6 +10,15 @@ pub enum Cli {
     Codex,
 }
 
+impl Cli {
+    pub fn name(self) -> &'static str {
+        match self {
+            Cli::Claude => "Claude",
+            Cli::Codex => "Codex",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct Config {
     pub cli: Cli,

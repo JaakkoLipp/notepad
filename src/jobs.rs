@@ -11,6 +11,10 @@ pub fn next_after(schedule: &str, after: NaiveDateTime) -> Result<NaiveDateTime>
     Ok(next.naive_utc())
 }
 
+pub fn describe(schedule: &str) -> String {
+    Cron::from_str(schedule).map_or_else(|_| schedule.to_string(), |c| c.describe().trim_end_matches('.').to_string())
+}
+
 pub fn is_due(job: &Job, now: NaiveDateTime) -> bool {
     let since = job.last_run.as_deref().unwrap_or(&job.created);
     since.parse().ok().and_then(|since| next_after(&job.schedule, since).ok()).is_some_and(|next| next <= now)
@@ -48,6 +52,12 @@ mod tests {
     fn missed_runs_fire_once() {
         assert!(is_due(&job("30 6 * * *", Some("2026-12-10T06:30:00")), t("2026-12-15T08:00:00")));
         assert!(!is_due(&job("30 6 * * *", Some("2026-12-15T08:00:00")), t("2026-12-15T09:00:00")));
+    }
+
+    #[test]
+    fn describes_schedules() {
+        assert_eq!(describe("30 6 * * *"), "At 06:30");
+        assert_eq!(describe("nonsense"), "nonsense");
     }
 
     #[test]

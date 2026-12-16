@@ -55,21 +55,8 @@ added with `codex mcp add`. Which tools a background run may use is listed in th
 imports a Google Takeout export once. Re-running it does not duplicate notes.
 
 **Look and feel.** Warm paper tones, one accent colour, generous spacing, no badges, no red
-counters, no animations, no pop-ups. Empty views say something kind and short. The app follows
-the OS light or dark setting.
-
-| Token | Light | Dark |
-| --- | --- | --- |
-| background | `#F7F2EA` | `#1E1A17` |
-| panel (sidebar, columns) | `#EFE8DC` | `#26211D` |
-| border | `#E2D8C8` | `#3A332D` |
-| text | `#3A322B` | `#EDE6DC` |
-| muted text | `#8C8073` | `#A39787` |
-| accent (terracotta) | `#C46A3C` | `#D98452` |
-| done (sage) | `#7C9A6E` | `#8FAF80` |
-
-Body text is 14 px, secondary text 12 px. Spacing comes in 4 px steps, with 16 px around content,
-and corners are 8 px.
+counters, no pop-ups. Empty views say something kind and short. The app follows the OS light or
+dark setting. The visual system (layout, parts, tokens, keys) is in [ui.md](ui.md).
 
 **Later, beyond v1:**
 - A week-grid calendar.
