@@ -8,6 +8,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub const STAMP: &str = "%Y-%m-%dT%H:%M:%S";
+/// The `ext` of a journal note is this, then its date.
+pub const JOURNAL: &str = "journal:";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS items (
@@ -289,6 +291,16 @@ impl Store {
         Ok(())
     }
 
+    /// Removes the note if it holds nothing: no text, and no title other than a journal's date.
+    pub fn discard_if_blank(&self, id: i64) -> Result<bool> {
+        let removed = self.0.execute(
+            "DELETE FROM items WHERE id = ?1 AND kind = 'note' AND trim(body, char(32, 9, 10, 13)) = ''
+             AND (trim(title, char(32, 9, 10, 13)) = '' OR ext LIKE ?2 || '%')",
+            params![id, JOURNAL],
+        )?;
+        Ok(removed > 0)
+    }
+
     pub fn purge(&self, id: i64) -> Result<()> {
         self.0.execute("DELETE FROM items WHERE id = ?1", [id])?;
         Ok(())
@@ -536,6 +548,21 @@ mod tests {
         assert_eq!(s.purge_deleted_before("2000-01-01T00:00:00").unwrap(), 0);
         assert_eq!(s.purge_deleted_before("2999-01-01T00:00:00").unwrap(), 1);
         assert!(s.get(id).is_err());
+    }
+
+    #[test]
+    fn discards_only_blank_notes() {
+        let s = Store::memory().unwrap();
+        let journal = NewItem { ext: Some(format!("{JOURNAL}2026-12-15")), ..new(Kind::Note, "Tuesday", None) };
+        let blank = [s.add(&new(Kind::Note, " ", None)).unwrap(), s.ensure(&journal).unwrap()];
+        let text = NewItem { body: Some("\n text".into()), ..new(Kind::Note, "", None) };
+        let kept = [
+            s.add(&text).unwrap(),
+            s.add(&new(Kind::Note, "Title", None)).unwrap(),
+            s.add(&new(Kind::Task, "", None)).unwrap(),
+        ];
+        assert!(blank.iter().all(|&id| s.discard_if_blank(id).unwrap() && s.get(id).is_err()));
+        assert!(kept.iter().all(|&id| !s.discard_if_blank(id).unwrap() && s.get(id).is_ok()));
     }
 
     #[test]

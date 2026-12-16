@@ -27,7 +27,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::config::Config;
-use crate::store::{Item, Job, Kind, NewItem, Patch, STAMP, Store, View};
+use crate::store::{Item, JOURNAL, Job, Kind, NewItem, Patch, STAMP, Store, View};
 use crate::{agent, export};
 use chat::Chat;
 use editor::{Editor, EditorEvent};
@@ -37,7 +37,6 @@ use style::{icon_button, keys};
 const FILING: &str = "Filing your inbox";
 /// Global shortcuts live in this context: a binding with none would outrank the editor's own.
 const CONTEXT: &str = "Workspace";
-const JOURNAL: &str = "journal:";
 
 actions!(notepad, [FocusCapture, ToggleSidebar, ToggleChat, ToggleBrief, QuickFind, NewNote, PrevItem, NextItem]);
 
@@ -465,11 +464,8 @@ impl Workspace {
             return;
         };
         self.selected = None;
-        let item = editor.read(cx).item.clone();
-        let journal = item.ext.as_deref().is_some_and(|ext| ext.starts_with(JOURNAL));
-        if item.kind == Kind::Note && item.body.trim().is_empty() && (journal || item.title.trim().is_empty()) {
-            let purged = self.store.purge(item.id);
-            self.report(purged);
+        let discarded = self.store.discard_if_blank(editor.read(cx).id());
+        if self.report(discarded) == Some(true) {
             self.reload(cx);
         }
     }
