@@ -3,6 +3,7 @@ name: ci
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -33,7 +34,9 @@ jobs:
           path: target/release/notepad
 
   appimage:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))
     runs-on: ubuntu-latest
     # Build against glibc 2.35 so the AppImage also runs on Ubuntu 22.04 and newer.
     container: ubuntu:22.04
@@ -59,3 +62,18 @@ jobs:
         with:
           name: notepad-x86_64.AppImage
           path: Notepad-*.AppImage
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: appimage
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: notepad-x86_64.AppImage
+      - run: >-
+          gh release create "${GITHUB_REF_NAME}" notepad-x86_64.AppImage
+          --title "notepad ${GITHUB_REF_NAME#v}"
+          --generate-notes
