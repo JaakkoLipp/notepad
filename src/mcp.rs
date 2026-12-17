@@ -93,6 +93,11 @@ impl Notebook {
         self.with(|s| s.list(&view, Local::now().date_naive()))
     }
 
+    #[tool(description = "One item by its id, with its full body.")]
+    fn get_item(&self, Parameters(Id { id }): Parameters<Id>) -> Reply {
+        self.with(|s| s.get(id))
+    }
+
     #[tool(description = "Find items whose title or body contains the text.")]
     fn search(&self, Parameters(p): Parameters<Search>) -> Reply {
         self.with(|s| s.search(&p.query))

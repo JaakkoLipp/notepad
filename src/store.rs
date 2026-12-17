@@ -3,11 +3,13 @@ use std::{path::Path, time::Duration};
 use anyhow::{Context, Result, bail};
 use chrono::{Days, Local, NaiveDate, NaiveDateTime};
 use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef};
-use rusqlite::{Connection, Params, Row, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, Params, Row, params, params_from_iter};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub const STAMP: &str = "%Y-%m-%dT%H:%M:%S";
+/// The `ext` of a journal note is this, then its date.
+pub const JOURNAL: &str = "journal:";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS items (
@@ -20,7 +22,9 @@ CREATE TABLE IF NOT EXISTS items (
     done INTEGER NOT NULL DEFAULT 0,
     ext TEXT UNIQUE,
     created TEXT NOT NULL,
-    updated TEXT NOT NULL
+    updated TEXT NOT NULL,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    deleted TEXT
 );
 CREATE TABLE IF NOT EXISTS jobs (
     id INTEGER PRIMARY KEY,
@@ -32,7 +36,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     created TEXT NOT NULL
 );";
 
-const COLS: &str = "id, kind, title, body, area, due, done, ext, created, updated";
+const COLS: &str = "id, kind, title, body, area, due, done, ext, created, updated, pinned, deleted";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -83,6 +87,8 @@ pub struct Item {
     pub ext: Option<String>,
     pub created: String,
     pub updated: String,
+    pub pinned: bool,
+    pub deleted: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -107,6 +113,7 @@ pub struct Patch {
     /// YYYY-MM-DD or YYYY-MM-DDTHH:MM in local time. An empty string clears it.
     pub due: Option<String>,
     pub done: Option<bool>,
+    pub pinned: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -117,6 +124,7 @@ pub enum View {
     Tasks,
     Notes,
     Brief,
+    Deleted,
     Area(String),
 }
 
@@ -150,6 +158,15 @@ impl Store {
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.execute_batch("PRAGMA journal_mode = WAL;")?;
         conn.execute_batch(SCHEMA)?;
+        let columns: Vec<String> = conn
+            .prepare("SELECT name FROM pragma_table_info('items')")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (column, definition) in [("pinned", "INTEGER NOT NULL DEFAULT 0"), ("deleted", "TEXT")] {
+            if !columns.iter().any(|c| c == column) {
+                conn.execute_batch(&format!("ALTER TABLE items ADD COLUMN {column} {definition}"))?;
+            }
+        }
         Ok(Self(conn))
     }
 
@@ -167,7 +184,7 @@ impl Store {
 
     pub fn search(&self, query: &str) -> Result<Vec<Item>> {
         let like = format!("%{query}%");
-        self.items("WHERE title LIKE ?1 OR body LIKE ?1 ORDER BY updated DESC LIMIT 50", [like])
+        self.items("WHERE deleted IS NULL AND (title LIKE ?1 OR body LIKE ?1) ORDER BY updated DESC LIMIT 50", [like])
     }
 
     pub fn get(&self, id: i64) -> Result<Item> {
@@ -176,7 +193,8 @@ impl Store {
 
     pub fn areas(&self) -> Result<Vec<String>> {
         let mut stmt = self.0.prepare(
-            "SELECT DISTINCT area FROM items WHERE area IS NOT NULL AND NOT done AND kind IN ('task', 'note', 'event') ORDER BY area",
+            "SELECT DISTINCT area FROM items
+             WHERE deleted IS NULL AND area IS NOT NULL AND NOT done AND kind IN ('task', 'note', 'event') ORDER BY area",
         )?;
         Ok(stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
     }
@@ -226,26 +244,70 @@ impl Store {
         if let Some(done) = patch.done {
             item.done = done;
         }
+        if let Some(pinned) = patch.pinned {
+            item.pinned = pinned;
+        }
         self.0.execute(
-            "UPDATE items SET kind = ?2, title = ?3, body = ?4, area = ?5, due = ?6, done = ?7, updated = ?8 WHERE id = ?1",
-            params![id, item.kind, item.title, item.body, item.area, item.due, item.done, now()],
+            "UPDATE items SET kind = ?2, title = ?3, body = ?4, area = ?5, due = ?6, done = ?7, pinned = ?8, updated = ?9
+             WHERE id = ?1",
+            params![id, item.kind, item.title, item.body, item.area, item.due, item.done, item.pinned, now()],
         )?;
         self.get(id)
     }
 
-    /// Puts a deleted item back under a new id, so it never overwrites a newer item.
-    pub fn restore(&self, item: &Item) -> Result<i64> {
-        self.0.execute(
-            "INSERT INTO items (kind, title, body, area, due, done, ext, created, updated)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![item.kind, item.title, item.body, item.area, item.due, item.done, item.ext, item.created, now()],
+    /// Inserts the item, or brings back the one with the same `ext`, keeping what it holds.
+    pub fn ensure(&self, new: &NewItem) -> Result<i64> {
+        let id = self.0.query_row(
+            "INSERT INTO items (kind, title, body, area, ext, created, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+             ON CONFLICT (ext) DO UPDATE SET deleted = NULL
+             RETURNING id",
+            params![
+                new.kind,
+                new.title,
+                new.body.as_deref().unwrap_or_default(),
+                new.area.as_deref().and_then(non_empty),
+                new.ext.as_deref().and_then(non_empty),
+                now()
+            ],
+            |r| r.get(0),
         )?;
-        Ok(self.0.last_insert_rowid())
+        Ok(id)
     }
 
+    pub fn find_title(&self, title: &str) -> Result<Option<i64>> {
+        let sql =
+            "SELECT id FROM items WHERE deleted IS NULL AND title = ?1 COLLATE NOCASE ORDER BY updated DESC LIMIT 1";
+        Ok(self.0.query_row(sql, [title], |r| r.get(0)).optional()?)
+    }
+
+    /// Moves the item to Recently deleted.
     pub fn delete(&self, id: i64) -> Result<()> {
+        self.0.execute("UPDATE items SET deleted = ?2 WHERE id = ?1", params![id, now()])?;
+        Ok(())
+    }
+
+    pub fn undelete(&self, id: i64) -> Result<()> {
+        self.0.execute("UPDATE items SET deleted = NULL WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Removes the note if it holds nothing: no text, and no title other than a journal's date.
+    pub fn discard_if_blank(&self, id: i64) -> Result<bool> {
+        let removed = self.0.execute(
+            "DELETE FROM items WHERE id = ?1 AND kind = 'note' AND trim(body, char(32, 9, 10, 13)) = ''
+             AND (trim(title, char(32, 9, 10, 13)) = '' OR ext LIKE ?2 || '%')",
+            params![id, JOURNAL],
+        )?;
+        Ok(removed > 0)
+    }
+
+    pub fn purge(&self, id: i64) -> Result<()> {
         self.0.execute("DELETE FROM items WHERE id = ?1", [id])?;
         Ok(())
+    }
+
+    pub fn purge_deleted_before(&self, cutoff: &str) -> Result<usize> {
+        Ok(self.0.execute("DELETE FROM items WHERE deleted < ?1", [cutoff])?)
     }
 
     /// True the first time it is called on a new notebook.
@@ -301,9 +363,9 @@ impl Store {
     }
 }
 
-fn filter(view: &View, today: NaiveDate) -> (&'static str, &'static str, Vec<String>) {
+fn filter(view: &View, today: NaiveDate) -> (String, &'static str, Vec<String>) {
     let (t, end) = (today.to_string(), (today + Days::new(14)).to_string());
-    match view {
+    let (filter, order, args) = match view {
         View::Inbox => ("kind = 'inbox'", "created", vec![]),
         View::Today => (
             "NOT done AND ((kind = 'task' AND substr(due, 1, 10) <= ?1) OR (kind = 'event' AND substr(due, 1, 10) = ?1))",
@@ -314,14 +376,17 @@ fn filter(view: &View, today: NaiveDate) -> (&'static str, &'static str, Vec<Str
             ("NOT done AND kind IN ('task', 'event') AND substr(due, 1, 10) BETWEEN ?1 AND ?2", "due", vec![t, end])
         }
         View::Tasks => ("NOT done AND kind = 'task'", "area, due IS NULL, due", vec![]),
-        View::Notes => ("kind = 'note'", "area, updated DESC", vec![]),
+        View::Notes => ("kind = 'note'", "pinned DESC, area, updated DESC", vec![]),
         View::Brief => ("kind = 'brief'", "created DESC", vec![]),
+        View::Deleted => ("TRUE", "deleted DESC", vec![]),
         View::Area(area) => (
             "NOT done AND kind IN ('task', 'note', 'event') AND area = ?1",
             "kind, due IS NULL, due",
             vec![area.clone()],
         ),
-    }
+    };
+    let alive = if *view == View::Deleted { "deleted IS NOT NULL" } else { "deleted IS NULL" };
+    (format!("{alive} AND ({filter})"), order, args)
 }
 
 fn item(r: &Row) -> rusqlite::Result<Item> {
@@ -336,6 +401,8 @@ fn item(r: &Row) -> rusqlite::Result<Item> {
         ext: r.get(7)?,
         created: r.get(8)?,
         updated: r.get(9)?,
+        pinned: r.get(10)?,
+        deleted: r.get(11)?,
     })
 }
 
@@ -435,19 +502,97 @@ mod tests {
         }
     }
 
+    fn temp(name: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("notepad-{name}-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
     #[test]
-    fn restore_keeps_newer_items() {
+    fn migrates_v2_notebooks() {
+        let path = temp("v2");
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch(
+            "CREATE TABLE items (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
+                area TEXT, due TEXT, done INTEGER NOT NULL DEFAULT 0, ext TEXT UNIQUE, created TEXT NOT NULL, updated TEXT NOT NULL);
+             INSERT INTO items (kind, title, created, updated) VALUES ('note', 'old', '2026-12-01T00:00:00', '2026-12-01T00:00:00');",
+        )
+        .unwrap();
+        drop(c);
+        let s = Store::open(&path).unwrap();
+        let notes = s.list(&View::Notes, d("2026-12-15")).unwrap();
+        assert_eq!((notes[0].title.as_str(), notes[0].pinned, notes[0].deleted.clone()), ("old", false, None));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn deleted_items_leave_every_view() {
         let s = Store::memory().unwrap();
-        let id = s.add(&NewItem { area: Some("Home".into()), ..new(Kind::Note, "old", None) }).unwrap();
-        let item = s.get(id).unwrap();
+        let task = s.add(&NewItem { area: Some("Home".into()), ..new(Kind::Task, "t", Some("2026-12-15")) }).unwrap();
+        let note = s.add(&NewItem { area: Some("Home".into()), ..new(Kind::Note, "n", None) }).unwrap();
+        s.delete(task).unwrap();
+        s.delete(note).unwrap();
+        assert!(s.list(&View::Today, d("2026-12-15")).unwrap().is_empty());
+        assert!(s.list(&View::Notes, d("2026-12-15")).unwrap().is_empty());
+        assert!(s.areas().unwrap().is_empty() && s.search("n").unwrap().is_empty());
+        assert_eq!(s.count(&View::Deleted, d("2026-12-15")).unwrap(), 2);
+        s.undelete(note).unwrap();
+        assert_eq!(s.list(&View::Notes, d("2026-12-15")).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn purge_removes_old_deletions() {
+        let s = Store::memory().unwrap();
+        let id = s.add(&new(Kind::Note, "n", None)).unwrap();
         s.delete(id).unwrap();
-        s.add(&new(Kind::Note, "newer", None)).unwrap();
-        let back = s.get(s.restore(&item).unwrap()).unwrap();
-        assert_eq!(
-            (back.title.as_str(), back.area.as_deref(), back.created.as_str()),
-            ("old", Some("Home"), item.created.as_str())
-        );
-        assert_eq!(s.list(&View::Notes, d("2026-12-15")).unwrap().len(), 2);
+        assert_eq!(s.purge_deleted_before("2000-01-01T00:00:00").unwrap(), 0);
+        assert_eq!(s.purge_deleted_before("2999-01-01T00:00:00").unwrap(), 1);
+        assert!(s.get(id).is_err());
+    }
+
+    #[test]
+    fn discards_only_blank_notes() {
+        let s = Store::memory().unwrap();
+        let journal = NewItem { ext: Some(format!("{JOURNAL}2026-12-15")), ..new(Kind::Note, "Tuesday", None) };
+        let blank = [s.add(&new(Kind::Note, " ", None)).unwrap(), s.ensure(&journal).unwrap()];
+        let text = NewItem { body: Some("\n text".into()), ..new(Kind::Note, "", None) };
+        let kept = [
+            s.add(&text).unwrap(),
+            s.add(&new(Kind::Note, "Title", None)).unwrap(),
+            s.add(&new(Kind::Task, "", None)).unwrap(),
+        ];
+        assert!(blank.iter().all(|&id| s.discard_if_blank(id).unwrap() && s.get(id).is_err()));
+        assert!(kept.iter().all(|&id| !s.discard_if_blank(id).unwrap() && s.get(id).is_ok()));
+    }
+
+    #[test]
+    fn ensure_keeps_content() {
+        let s = Store::memory().unwrap();
+        let journal = NewItem { ext: Some("journal:2026-12-15".into()), ..new(Kind::Note, "Tuesday", None) };
+        let id = s.ensure(&journal).unwrap();
+        s.update(id, &Patch { body: Some("hello".into()), ..Default::default() }).unwrap();
+        s.delete(id).unwrap();
+        assert_eq!(s.ensure(&journal).unwrap(), id);
+        let item = s.get(id).unwrap();
+        assert_eq!((item.body.as_str(), item.deleted), ("hello", None));
+    }
+
+    #[test]
+    fn pinned_notes_come_first() {
+        let s = Store::memory().unwrap();
+        s.add(&NewItem { area: Some("A".into()), ..new(Kind::Note, "first", None) }).unwrap();
+        let b = s.add(&NewItem { area: Some("B".into()), ..new(Kind::Note, "pinned", None) }).unwrap();
+        s.update(b, &Patch { pinned: Some(true), ..Default::default() }).unwrap();
+        assert_eq!(s.list(&View::Notes, d("2026-12-15")).unwrap()[0].title, "pinned");
+    }
+
+    #[test]
+    fn find_title_ignores_case_and_deleted() {
+        let s = Store::memory().unwrap();
+        let id = s.add(&new(Kind::Note, "Sourdough", None)).unwrap();
+        assert_eq!(s.find_title("sourdough").unwrap(), Some(id));
+        s.delete(id).unwrap();
+        assert_eq!(s.find_title("Sourdough").unwrap(), None);
     }
 
     #[test]

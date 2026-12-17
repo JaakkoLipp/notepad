@@ -9,7 +9,8 @@ v1 worked but looked like a form:
 - an editor built from boxes.
 
 v2 changes only how the app looks and feels, with no new data features. The bar to clear: as calm as Apple
-Notes, as clear as Notion, and as alive as Discord.
+Notes, as clear as Notion, and as alive as Discord. v3 builds on it for writing notes: see
+[notes.md](notes.md).
 
 ## What we take from each
 
@@ -164,6 +165,8 @@ faint one on the capture card. Icons are Lucide, through gpui-kit.
 | --- | --- |
 | Ctrl/Cmd+K | quick find |
 | Ctrl/Cmd+N | capture |
+| Ctrl/Cmd+Shift+N | new note |
+| Alt+↑, Alt+↓ | previous and next item |
 | Ctrl/Cmd+J, Ctrl/Cmd+B | Agent, Brief |
 | Ctrl/Cmd+\ | sidebar |
 | Esc | close the open item or dialog |

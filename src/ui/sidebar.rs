@@ -35,6 +35,8 @@ impl Workspace {
                 self.nav(VIEWS.len() + ix, dot, area, Page::Items(View::Area(area.clone())), cx)
             })
             .collect();
+        let trash = Icon::new(IconName::Trash).into_any_element();
+        let deleted = self.nav(usize::MAX - 1, trash, "Recently deleted", Page::Items(View::Deleted), cx);
         let jobs = self.nav(usize::MAX, Icon::new(IconName::Clock).into_any_element(), "Jobs", Page::Jobs, cx);
         let theme = cx.theme();
         v_flex()
@@ -54,7 +56,7 @@ impl Workspace {
                     .children(views)
                     .when(!areas.is_empty(), |d| d.child(heading("Areas", cx)).children(areas)),
             )
-            .child(v_flex().p_2().gap_1().child(jobs).children(self.activity(cx)))
+            .child(v_flex().p_2().gap_px().child(deleted).child(jobs).children(self.activity(cx)))
     }
 
     fn nav(&self, ix: usize, icon: AnyElement, label: &str, page: Page, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -75,7 +77,7 @@ impl Workspace {
             .child(h_flex().w_4().justify_center().text_color(theme.muted_foreground).child(icon))
             .child(div().flex_1().truncate().child(label.to_string()))
             .when(count > 0, |d| d.child(div().text_xs().text_color(theme.muted_foreground).child(count.to_string())))
-            .on_click(cx.listener(move |this, _, _, cx| this.go(page.clone(), cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.go(page.clone(), window, cx)))
     }
 
     fn activity(&self, cx: &mut Context<Self>) -> Option<Div> {

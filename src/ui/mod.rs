@@ -1,7 +1,9 @@
 mod brief;
 mod chat;
 mod editor;
+mod editor_body;
 mod jobs;
+mod notes;
 mod page;
 mod quick_find;
 mod runs;
@@ -12,10 +14,10 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
-use chrono::{Local, NaiveDate};
+use chrono::{Local, NaiveDate, TimeDelta};
 use gpui_kit::base::Selectable;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::theme::Theme;
 
@@ -24,27 +26,37 @@ use gpui_kit::component::{ActiveTheme, Icon, TitleBar, WindowExt, h_flex, v_flex
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::agent;
 use crate::config::Config;
-use crate::store::{Item, Job, Kind, NewItem, Patch, Store, View};
+use crate::store::{Item, JOURNAL, Job, Kind, NewItem, Patch, STAMP, Store, View};
+use crate::{agent, export};
 use chat::Chat;
 use editor::{Editor, EditorEvent};
 use sidebar::VIEWS;
 use style::{icon_button, keys};
 
 const FILING: &str = "Filing your inbox";
+/// Global shortcuts live in this context: a binding with none would outrank the editor's own.
+const CONTEXT: &str = "Workspace";
 
-actions!(notepad, [FocusCapture, ToggleSidebar, ToggleChat, ToggleBrief, QuickFind]);
+actions!(notepad, [FocusCapture, ToggleSidebar, ToggleChat, ToggleBrief, QuickFind, NewNote, PrevItem, NextItem]);
 
 pub fn run(cfg: Config, store: Store) {
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
         gpui_kit::init(cx);
         cx.bind_keys([
-            KeyBinding::new(shortcut("n"), FocusCapture, None),
-            KeyBinding::new(shortcut("\\"), ToggleSidebar, None),
-            KeyBinding::new(shortcut("j"), ToggleChat, None),
-            KeyBinding::new(shortcut("b"), ToggleBrief, None),
-            KeyBinding::new(shortcut("k"), QuickFind, None),
+            KeyBinding::new(shortcut("n"), FocusCapture, Some(CONTEXT)),
+            KeyBinding::new(shortcut("\\"), ToggleSidebar, Some(CONTEXT)),
+            KeyBinding::new(shortcut("j"), ToggleChat, Some(CONTEXT)),
+            KeyBinding::new(shortcut("b"), ToggleBrief, Some(CONTEXT)),
+            KeyBinding::new(shortcut("k"), QuickFind, Some(CONTEXT)),
+            KeyBinding::new(shortcut("shift-n"), NewNote, Some(CONTEXT)),
+            KeyBinding::new("alt-up", PrevItem, Some(CONTEXT)),
+            KeyBinding::new("alt-down", NextItem, Some(CONTEXT)),
+            KeyBinding::new("escape", Escape, Some(editor::CONTEXT)),
+            KeyBinding::new(shortcut("e"), editor::ToggleMode, Some(editor::CONTEXT)),
+            KeyBinding::new(shortcut("b"), editor::Bold, Some(editor_body::BODY)),
+            KeyBinding::new(shortcut("i"), editor::Italic, Some(editor_body::BODY)),
+            KeyBinding::new(shortcut("shift-l"), editor::Checklist, Some(editor_body::BODY)),
         ]);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = WindowOptions {
@@ -90,6 +102,8 @@ pub struct Workspace {
     editor: Option<(Entity<Editor>, Subscription)>,
     finder: Option<Subscription>,
     capture: Entity<InputState>,
+    notes_filter: Entity<InputState>,
+    by_recent: bool,
     saved: Option<Task<()>>,
     chat: Entity<Chat>,
     error: Option<SharedString>,
@@ -99,6 +113,7 @@ pub struct Workspace {
     file_timer: Option<Task<()>>,
     running_jobs: HashSet<i64>,
     version: i64,
+    reloading: Option<Task<()>>,
     show_sidebar: bool,
     panel: Option<Panel>,
     _poll: Task<()>,
@@ -109,7 +124,16 @@ impl Workspace {
     fn new(store: Rc<Store>, cfg: Config, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let capture = cx.new(|cx| InputState::new(window, cx).placeholder("Take a note, a task, an idea…"));
         capture.update(cx, |input, cx| input.focus(window, cx));
+        let notes_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter notes"));
         let subscriptions = vec![
+            cx.subscribe_in(&notes_filter, window, |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    if let Some(id) = this.visible_items(cx).first().map(|item| item.id) {
+                        this.open(id, window, cx);
+                    }
+                }
+                _ => cx.notify(),
+            }),
             cx.subscribe_in(&capture, window, |this, _, event, window, cx| {
                 if let InputEvent::PressEnter { .. } = event {
                     this.capture(window, cx);
@@ -117,11 +141,11 @@ impl Workspace {
             }),
             cx.observe_window_appearance(window, |_, window, cx| Theme::change(window.appearance(), Some(window), cx)),
         ];
-        let poll = cx.spawn(async |this, cx| {
+        let poll = cx.spawn_in(window, async |this, cx| {
             for tick in 0u64.. {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                let alive = this.update(cx, |this, cx| {
-                    this.poll(cx);
+                let alive = this.update_in(cx, |this, window, cx| {
+                    this.poll(window, cx);
                     if tick % 30 == 0 {
                         this.run_due_jobs(cx);
                     }
@@ -138,6 +162,7 @@ impl Workspace {
             let _ =
                 store.add(&NewItem { kind: Kind::Note, title, body: Some(welcome), area: None, due: None, ext: None });
         }
+        let _ = store.purge_deleted_before(&(Local::now() - TimeDelta::days(30)).format(STAMP).to_string());
         let chat = cx.new(|cx| Chat::new(cfg.clone(), window, cx));
         let mut workspace = Self {
             store,
@@ -152,6 +177,8 @@ impl Workspace {
             editor: None,
             finder: None,
             capture,
+            notes_filter,
+            by_recent: false,
             saved: None,
             chat,
             error: None,
@@ -161,6 +188,7 @@ impl Workspace {
             file_timer: None,
             running_jobs: HashSet::new(),
             version: 0,
+            reloading: None,
             show_sidebar: true,
             panel: None,
             _poll: poll,
@@ -184,7 +212,7 @@ impl Workspace {
         }
         let areas = self.store.areas();
         self.areas = self.report(areas).unwrap_or_default();
-        let views = VIEWS.iter().map(|(_, _, view)| view.clone());
+        let views = VIEWS.iter().map(|(_, _, view)| view.clone()).chain([View::Deleted]);
         let areas = self.areas.iter().map(|area| View::Area(area.clone()));
         self.counts =
             views.chain(areas).filter_map(|v| Some((v.clone(), self.store.count(&v, today()).ok()?))).collect();
@@ -192,13 +220,29 @@ impl Workspace {
         self.jobs = self.report(jobs).unwrap_or_default();
         let briefs = self.store.list(&View::Brief, today());
         self.brief = self.report(briefs).and_then(|b| b.into_iter().next());
-        self.version = self.store.data_version().unwrap_or_default();
         cx.notify();
     }
 
-    fn poll(&mut self, cx: &mut Context<Self>) {
-        if self.store.data_version().ok() != Some(self.version) {
-            self.reload(cx);
+    fn reload_soon(&mut self, cx: &mut Context<Self>) {
+        self.reloading = Some(cx.spawn(async |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(300)).await;
+            this.update(cx, |this, cx| this.reload(cx)).ok();
+        }));
+    }
+
+    /// Picks up changes from other processes, such as the agent's MCP server.
+    fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let version = self.store.data_version().unwrap_or_default();
+        if version == self.version {
+            return;
+        }
+        self.version = version;
+        self.reload(cx);
+        if let Some(editor) = self.editor.as_ref().map(|(editor, _)| editor.clone()) {
+            match self.store.get(editor.read(cx).id()) {
+                Ok(item) if item.deleted.is_none() => editor.update(cx, |editor, cx| editor.sync(item, window, cx)),
+                _ => self.close(window, cx),
+            }
         }
     }
 
@@ -283,30 +327,107 @@ impl Workspace {
         cx.notify();
     }
 
-    fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+    fn go(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
-        self.close(cx);
+        self.close(window, cx);
         self.reload(cx);
     }
 
     fn open(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.as_ref().is_some_and(|(editor, _)| editor.read(cx).id() == id) {
+            return;
+        }
         let item = self.store.get(id);
         let Some(item) = self.report(item) else {
             return cx.notify();
         };
+        self.drop_editor(cx);
         let editor = cx.new(|cx| Editor::new(self.store.clone(), item, window, cx));
         let subscription = cx.subscribe_in(&editor, window, |this, _, event, window, cx| match event {
-            EditorEvent::Changed => this.reload(cx),
-            EditorEvent::Closed => this.close(cx),
+            EditorEvent::Changed => this.reload_soon(cx),
+            EditorEvent::Closed => this.close(window, cx),
             EditorEvent::Deleted(item) => {
-                this.close(cx);
+                let deleted = this.store.delete(item.id);
+                if this.report(deleted).is_some() {
+                    this.offer_undo(item.clone(), window, cx);
+                }
+                this.close(window, cx);
                 this.reload(cx);
-                this.offer_undo(item.clone(), window, cx);
+            }
+            EditorEvent::Open(id) => this.open(*id, window, cx),
+            EditorEvent::OpenTitle(title) => this.open_title(title, window, cx),
+            EditorEvent::Ask { label, prompt } => {
+                this.panel = Some(Panel::Agent);
+                this.chat.update(cx, |chat, cx| chat.ask(label.clone(), prompt, cx));
+                cx.notify();
             }
         });
         self.selected = Some(id);
         self.editor = Some((editor, subscription));
         cx.notify();
+    }
+
+    fn open_title(&mut self, title: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let area = self.editor.as_ref().and_then(|(editor, _)| editor.read(cx).item.area.clone());
+        let new = NewItem { kind: Kind::Note, title: title.to_string(), body: None, area, due: None, ext: None };
+        let id = self.store.find_title(title).and_then(|found| found.map_or_else(|| self.store.add(&new), Ok));
+        self.open_added(id, window, cx);
+    }
+
+    fn new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let area = match &self.page {
+            Page::Items(View::Area(area)) => Some(area.clone()),
+            _ => None,
+        };
+        let added =
+            self.store.add(&NewItem { kind: Kind::Note, title: String::new(), body: None, area, due: None, ext: None });
+        self.open_added(added, window, cx);
+    }
+
+    fn open_journal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = Local::now();
+        let id = self.store.ensure(&NewItem {
+            kind: Kind::Note,
+            title: now.format("%A %-d %B %Y").to_string(),
+            body: None,
+            area: Some("Journal".into()),
+            due: None,
+            ext: Some(format!("{JOURNAL}{}", now.format("%Y-%m-%d"))),
+        });
+        self.open_added(id, window, cx);
+    }
+
+    fn export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dir = dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default().join("Notepad");
+        let exported = export::export(&self.store, &dir);
+        if let Some(n) = self.report(exported) {
+            let message = format!("Exported {n} {} to {}", if n == 1 { "note" } else { "notes" }, dir.display());
+            window.push_notification(Notification::new().message(message).autohide(true), cx);
+        }
+        self.focus_capture(window, cx);
+        cx.notify();
+    }
+
+    fn open_added(&mut self, id: anyhow::Result<i64>, window: &mut Window, cx: &mut Context<Self>) {
+        match self.report(id) {
+            Some(id) => {
+                self.reload(cx);
+                self.open(id, window, cx);
+            }
+            None => cx.notify(),
+        }
+    }
+
+    /// Opens the item `by` places before or after the open one, in the order the page draws.
+    fn step(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let items = self.visible_items(cx);
+        let next = match items.iter().position(|item| Some(item.id) == self.selected) {
+            Some(ix) => ix.checked_add_signed(by).and_then(|ix| items.get(ix)),
+            None => items.first(),
+        };
+        if let Some(id) = next.map(|item| item.id) {
+            self.open(id, window, cx);
+        }
     }
 
     fn focus_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -315,10 +436,10 @@ impl Workspace {
 
     fn offer_undo(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
         let (store, workspace) = (self.store.clone(), cx.entity().downgrade());
-        let note = Notification::new().message(format!("Deleted ‘{}’", item.title)).action(move |_, _, cx| {
+        let note = Notification::new().message("Moved to Recently deleted").action(move |_, _, cx| {
             let (store, item, workspace) = (store.clone(), item.clone(), workspace.clone());
             Button::new("undo").label("Undo").on_click(cx.listener(move |note, _, window, cx| {
-                let restored = store.restore(&item);
+                let restored = store.undelete(item.id);
                 workspace
                     .update(cx, |this, cx| {
                         this.report(restored);
@@ -331,10 +452,22 @@ impl Workspace {
         window.push_notification(note.autohide(true), cx);
     }
 
-    fn close(&mut self, cx: &mut Context<Self>) {
-        self.selected = None;
-        self.editor = None;
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_editor(cx);
+        self.focus_capture(window, cx);
         cx.notify();
+    }
+
+    /// Lets go of the editor, discarding a note left with nothing in it.
+    fn drop_editor(&mut self, cx: &mut Context<Self>) {
+        let Some((editor, _)) = self.editor.take() else {
+            return;
+        };
+        self.selected = None;
+        let discarded = self.store.discard_if_blank(editor.read(cx).id());
+        if self.report(discarded) == Some(true) {
+            self.reload(cx);
+        }
     }
 
     fn set_done(&mut self, id: i64, done: bool, cx: &mut Context<Self>) {
@@ -357,11 +490,15 @@ impl Render for Workspace {
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
+            .key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &FocusCapture, window, cx| this.focus_capture(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleChat, window, cx| this.toggle(Panel::Agent, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleBrief, window, cx| this.toggle(Panel::Brief, window, cx)))
             .on_action(cx.listener(|this, _: &QuickFind, window, cx| this.quick_find(window, cx)))
+            .on_action(cx.listener(|this, _: &NewNote, window, cx| this.new_note(window, cx)))
+            .on_action(cx.listener(|this, _: &PrevItem, window, cx| this.step(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &NextItem, window, cx| this.step(1, window, cx)))
             .child(title_bar)
             .child(
                 h_flex()

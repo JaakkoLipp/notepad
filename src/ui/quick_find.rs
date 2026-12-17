@@ -13,7 +13,21 @@ use crate::store::{Item, Kind, Store, View};
 
 const LIMIT: usize = 20;
 
+#[derive(Clone, Copy)]
+pub enum QuickAction {
+    NewNote,
+    TodaysNote,
+    Export,
+}
+
+const ACTIONS: [(IconName, &str, QuickAction); 3] = [
+    (IconName::SquarePen, "New note", QuickAction::NewNote),
+    (IconName::NotebookPen, "Today's note", QuickAction::TodaysNote),
+    (IconName::Download, "Export notes as Markdown", QuickAction::Export),
+];
+
 pub enum QuickFindEvent {
+    Do(QuickAction),
     Go(Page),
     Open(i64),
     Cancel,
@@ -57,6 +71,7 @@ fn kind_icon(kind: Kind) -> IconName {
 
 impl Render for QuickFind {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let actions = ACTIONS.iter().map(|&(icon, label, _)| CommandItem::new().label(label).icon(Icon::new(icon)));
         let pages = self.pages.iter().map(|page| {
             let (icon, title) = page_title(page);
             CommandItem::new().label(title).icon(Icon::new(icon))
@@ -74,6 +89,7 @@ impl Render for QuickFind {
             .placeholder("Search or jump to…")
             .bordered(false)
             .max_h(px(360.))
+            .group(CommandGroup::new().label("Actions").items(actions))
             .group(CommandGroup::new().label("Go to").items(pages))
             .group(CommandGroup::new().label("Items").items(items))
             .empty(move |_, _, _| div().p_4().text_sm().text_color(muted).child("No matches"))
@@ -92,7 +108,8 @@ impl Render for QuickFind {
                 on_confirm
                     .update(cx, |this, cx| {
                         let event = match path.section {
-                            0 => this.pages.get(path.row).cloned().map(QuickFindEvent::Go),
+                            0 => ACTIONS.get(path.row).map(|&(_, _, action)| QuickFindEvent::Do(action)),
+                            1 => this.pages.get(path.row).cloned().map(QuickFindEvent::Go),
                             _ => this.items.get(path.row).map(|item| QuickFindEvent::Open(item.id)),
                         };
                         if let Some(event) = event {
@@ -108,13 +125,20 @@ impl Workspace {
     pub(super) fn quick_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let views = VIEWS.iter().map(|(_, _, view)| Page::Items(view.clone()));
         let areas = self.areas.iter().map(|area| Page::Items(View::Area(area.clone())));
-        let pages = views.chain(areas).chain([Page::Jobs]).collect();
+        let pages = views.chain(areas).chain([Page::Items(View::Deleted), Page::Jobs]).collect();
         let finder = cx.new(|cx| QuickFind::new(self.store.clone(), pages, window, cx));
         self.finder = Some(cx.subscribe_in(&finder, window, |this, _, event, window, cx| match event {
+            QuickFindEvent::Do(action) => {
+                window.close_dialog(cx);
+                match action {
+                    QuickAction::NewNote => this.new_note(window, cx),
+                    QuickAction::TodaysNote => this.open_journal(window, cx),
+                    QuickAction::Export => this.export(window, cx),
+                }
+            }
             QuickFindEvent::Go(page) => {
                 window.close_dialog(cx);
-                this.go(page.clone(), cx);
-                this.focus_capture(window, cx);
+                this.go(page.clone(), window, cx);
             }
             QuickFindEvent::Open(id) => {
                 window.close_dialog(cx);
@@ -141,7 +165,7 @@ impl Workspace {
                 return cx.notify();
             }
         };
-        self.go(Page::Items(view), cx);
+        self.go(Page::Items(view), window, cx);
         self.open(id, window, cx);
     }
 }
