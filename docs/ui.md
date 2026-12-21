@@ -1,191 +1,105 @@
-# Notepad UI (v2)
+# Notepad UI
 
-## Why
-
-v1 worked but looked like a form:
-- a text-only sidebar;
-- a full-width input bar;
-- lists with no sense of where you are;
-- an editor built from boxes.
-
-v2 changes only how the app looks and feels, with no new data features. The bar to clear: as calm as Apple
-Notes, as clear as Notion, and as alive as Discord. v3 builds on it for writing notes: see
+How the app looks and why. The Journal has its own page, [journal.md](journal.md), and so does writing notes,
 [notes.md](notes.md).
 
-## What we take from each
+## The idea
 
-- **Apple Notes:** three panes (sidebar, list, note); notes shown as cards; round checkboxes; a muted
-  "Edited …" line above the note; muted counts beside folders; a paper feel.
-- **Notion:** a large page title; content in a centered column of limited width; properties under the title;
-  a "…" menu instead of loose buttons; quick find with Ctrl/Cmd+K; soft coloured tags; a welcome page.
-- **Discord:** a title bar that holds the side-panel toggles; chat messages with an avatar, a name and a
-  time; a "thinking" indicator; a pill-shaped composer; a status panel at the bottom of the sidebar;
-  tooltips on icon buttons; toasts with an Undo.
-- **Google Keep:** the "Take a note…" card at the top of the page.
+The writing comes first and everything else stays quiet. The app should feel like one that shipped with the Mac:
+a translucent sidebar, full-height columns, system greys, one accent colour, a menu bar that does everything, and
+no decoration that isn't telling you something. On Linux it is the same app, with an opaque sidebar and Ctrl for ⌘.
+
+What we take from each:
+- **Apple Notes and Mail:** full-height columns with their own toolbars; a compact list beside an open note;
+  muted counts in the sidebar.
+- **Day One and Bear:** a page to write in that is ready when the app opens; entries under day headings.
+- **Reminders:** round checkboxes, coloured dots for lists, dates in muted text.
+- **Notion:** properties under the title, a "…" menu, quick find.
 
 ## Layout
 
 ```
-┌ ⊟ ───────────────── [ ⌕ Search or jump to…  Ctrl K ] ──────────────── 📰  ✦ ┐  title bar
-│ ☀ Today      4 │  ☀ Today                            │                         │
-│ ▦ Upcoming   6 │    Tuesday 15 December              │   Brief or Agent        │
-│ ⇩ Inbox      2 │  ╭───────────────────────────────╮  │   column (toggled)      │
-│ ▤ Notes      5 │  │ + Take a note, a task, an idea │  │                         │
-│ ✓ Tasks      7 │  ╰───────────────────────────────╯  │                         │
-│                │  ○ Renew passport    Home  Today    │                         │
-│ Areas          │    Photos first, then the form…     │                         │
-│ ● Health     1 │  ○ Call the dentist  Health 09:30   │                         │
-│ ● Home       3 │  ◷ Lunch with Aino   Friends 12:00  │                         │
-│                │                                     │                         │
-│ ⏱ Jobs         │                                     │                         │
-│ ⟳ Filing 2 …   │                                     │                         │
-└────────────────┴─────────────────────────────────────┴─────────────────────────┘
+┌──────────────┬──────────────────────┬──────────────────────────┬───────────────┐
+│ ● ● ●      ⊟ │ Notes          +  ✎  │ Edit|Read     📌 ✦ … ✕   │ Claude   📰 ✦ │  52 px toolbars
+│ ⌕ Search  ⌘K │ ≡ Filter  Areas|Rec… │ Sourdough schedule       │               │
+│              │                      │ Note ▾  ◇ Home  ▦ Add …  │  messages     │
+│ ✎ Journal  1 │ Pinned               │ ──────────────────────── │               │
+│ ☀ Today    3 │ ▌Sourdough schedule▐ │ the text                 │               │
+│ …            │ Friends              │                          │               │
+│ 🗑 ⏱         │ Gift ideas           │ Edited …        64 words │ ╭ Message… ↑╮ │
+└──────────────┴──────────────────────┴──────────────────────────┴───────────────┘
+     232 px            336 px                  the rest             360 to 280 px
 ```
 
-- **No item open:** the page is a centered column, 760 px at most.
-- **Item open:** the list is 320 px and the note takes the rest of the width (at least 300 px), as in
-  Apple Notes.
-- **Brief and Agent:** they share one panel on the right, so opening one closes the other. The panel is
-  360 px and narrows to 280 px when space is short.
-- **Narrow windows:** when an item and the panel are both open and the window is under 1150 px wide,
-  the sidebar steps aside until there is room.
+- **No item open:** the page is a centred column with 680 px of text at most.
+- **Item open:** the list is 336 px and the item takes the rest, at least 300 px.
+- **Brief and Agent** share one column on the right, so opening one closes the other. Their two buttons stay in
+  the top right corner of the window.
+- **Narrow windows:** when the columns don't fit, the sidebar steps aside first, then the list. They come back
+  when there is room.
+
+There is no title bar strip. Each column's toolbar moves the window, and the first one leaves room for the traffic
+lights. When Linux asks the app to draw its own window buttons, a standard title bar appears above everything.
 
 ## Parts
 
-**Title bar** (gpui-kit `TitleBar`). On macOS the traffic lights sit inside it; on Linux the window manager
-keeps its own title bar and ours works as a toolbar. It holds:
-- on the left, a sidebar toggle;
-- in the middle, a quick-find pill with its keyboard hint;
-- on the right, icon toggles for Brief (newspaper) and Agent (sparkles), each with a tooltip and a
-  selected state.
+**Sidebar.** Search on top, then Journal, Today, Upcoming, Tasks and Notes; the areas, each with a dot; and
+Recently Deleted and Jobs at the bottom. Rows are 28 px with a muted count. The count beside Journal is what still
+waits to be sorted. While the AI works, a line at the bottom says at what; after a failure it holds the error.
 
-**Sidebar** (240 px):
-- **Rows:** 32 px high, each with an icon, a label and a muted count at the right. The current page gets
-  a soft fill and medium weight.
-- **Areas:** listed under a small muted heading, each with a coloured dot.
-- **Bottom:** Jobs, then an activity panel. While the AI works it shows a spinner and a plain sentence
-  ("Filing your inbox…"). After a failure it shows the error with a dismiss button. When there is nothing
-  to say it is hidden.
+**Rows.** A round checkbox for a task, a clock for an event, a page for a note. Then the title with a line of the
+text under it, and the area and date in muted text at the right. A date that has passed takes the accent colour,
+never red.
 
-**Page header:** an icon, a 24 px title and a muted subtitle. The subtitle is the date on Today, "Next two
-weeks" on Upcoming, and the item count elsewhere.
+**Notes.** Cards, two or three across. When a note is open they become a compact list.
 
-**Capture card** (Keep's "Take a note…"):
-- a rounded card with a + icon, a borderless input and an ↵ hint;
-- after Enter it shows "Saved to Inbox ✓" for two seconds;
-- on Jobs it is replaced by the jobs list.
+**Editor.** A title, one line of properties (kind, area, date), then the text at 15 px. An item from the Journal
+shows "You wrote" with the original words. When it was edited and the word count stand at the bottom.
 
-**Rows:**
-- **Leading mark:** a round checkbox for tasks (filled with the accent when done, title struck through and
-  muted); a clock for events; a quiet dot for Inbox items, which becomes a spinner while filing runs.
-- **Text:** the title, with the first line of the body below it in muted text.
-- **Right side:** the area as a coloured tag, and a due chip with an icon. Overdue chips use the accent
-  colour, never red.
-- **States:** hover and selection are soft fills with 8 px corners.
+**Agent.** Your messages in bubbles on the right, the replies as plain text. Tool calls fold into one muted line.
 
-**Notes:** a grid of 220 px cards, like Keep and Apple Notes gallery view. Each card has:
-- the title;
-- up to six lines of body;
-- a footer with the area tag and the edit date.
+**Empty states.** An icon, a short line and a hint on what to do next.
 
-The open card gets an accent border.
-
-**Editor** (a Notion page):
-- **Top line:** a muted "Edited 15 Dec, 23:12" on the left; a "…" menu (Delete) and a close button on the
-  right.
-- **Title:** borderless, 22 px, semibold.
-- **Properties:** Type (task, note or event, from a menu), Area and Due, as quiet labelled rows.
-- **Body:** a borderless writing area.
-- **Closing:** Esc closes the pane.
-- **Delete:** shows a toast, "Deleted ‘…’", with an Undo.
-
-**Agent column** (Discord):
-- **Header:** the CLI's name (Claude or Codex) and a "New chat" icon button.
-- **Messages:** an avatar, a name, the time and the text. Tool calls fold into one muted line ("Used
-  list_areas, add_item").
-- **While it works:** animated dots with "Claude is thinking…".
-- **Empty state:** an icon, one line and four suggestion chips. Clicking a chip sends it.
-- **Composer:** a pill-shaped input, "Message Claude…", with a send button.
-
-**Brief column:**
-- a masthead: "Morning Brief" and the date;
-- the markdown with room to breathe;
-- when there is no brief, an empty state with a "Write one now" button that runs the brief prompt.
-
-**Jobs page:** a card per job with:
-- the name;
-- the schedule in words ("At 06:30");
-- a status dot: sage for ok, accent for a failure;
-- a play button, and a "…" menu holding Remove.
-
-**Quick find** (gpui-kit `Command` in a dialog, opened with Ctrl/Cmd+K or the title-bar pill):
-- **Go to:** the views, then the areas.
-- **Items:** found by title or body as you type.
-
-Enter goes to the page, or opens the item in its home view.
-
-**Empty states:** a large muted icon, one short line and a hint. For example:
-- "Nothing due today" / "Enjoy the calm. Ctrl N captures anything."
-- "Inbox zero" / "New captures wait here until the AI files them."
-
-**Welcome note:** on a new notebook, a "Welcome to Notepad" note explains capture, views, the columns,
-jobs and the shortcuts, like Notion's getting-started page.
+**Menus.** Everything has a place in the menu bar on macOS. A right-click on an entry or an item gives its actions.
+Commands use title-style capitals.
 
 ## Tokens
 
+They live in [`theme.json`](../src/ui/theme.json) and [`style.rs`](../src/ui/style.rs).
+
 | Token | Light | Dark |
 | --- | --- | --- |
-| page | `#FAF7F2` | `#1C1917` |
-| sidebar, columns | `#F1EBE1` | `#23201C` |
-| card, popover | `#FFFDF9` | `#2A2622` |
-| border | `#E6DED1` | `#3A342E` |
-| text | `#37312B` | `#EDE7DE` |
-| muted text | `#6F6357` | `#A89C8E` |
-| accent fill | `#B35C33` | `#E08B5B` |
-| accent text, links | `#9E4F2A` | `#E8A07A` |
-| accent soft (selection) | `#F4E1D4` | `#3D2C22` |
-| hover | `#E8DFD1` | `#312B26` |
-| done (sage) | `#6E8C61` | `#8FAF80` |
+| page | `#FFFFFF` | `#1E1E20` |
+| sidebar (72% opaque on macOS) | `#F3F3F5` | `#28282A` |
+| grouped rows, cards | `#F5F5F7` | `#28282B` |
+| border | `#E4E4E8` | `#38383C` |
+| text | `#1D1D1F` | `#F2F2F4` |
+| muted text | `#65656A` | `#A6A6AB` |
+| accent fill | `#C2501B` | `#C4521F` |
+| accent text, icons | `#B3470F` | `#FF9B66` |
+| selection | `#FBEAE1` | `#46291B` |
 
-Muted text is at least 4.5:1 on every surface, and so is accent text on page, sidebar and card.
+Text is at least 4.5:1 on every one of these surfaces, muted text and accent text included.
 
-**Area tags:** eight soft hues in light and dark (terracotta, ochre, sage, teal, blue, plum, rose,
-sand). The hue is chosen by hashing the area's name, so an area always keeps its colour. Tag text is at
-least 5:1 on its background.
+**Areas** take one of eight system colours, chosen by hashing the name, so an area keeps its colour. The colour is
+only ever a dot; the name beside it is text.
 
-**Type:** Inter when installed, otherwise the system font. Sizes are 24 for page titles, 22 for the note
-title, 14 for body text, 12 for secondary text and 11 for labels.
+**Type.** The system font on macOS; on Linux Inter when installed, otherwise the system font. Text you write is
+15 px, lists and controls are 13, secondary text 12, headings 11 semibold.
 
-**Shape and icons:** spacing in 4 px steps, corners of 8 px (12 px for cards), and no shadows except a
-faint one on the capture card. Icons are Lucide, through gpui-kit.
-
-## Keyboard
-
-| Keys | |
-| --- | --- |
-| Ctrl/Cmd+K | quick find |
-| Ctrl/Cmd+N | capture |
-| Ctrl/Cmd+Shift+N | new note |
-| Alt+↑, Alt+↓ | previous and next item |
-| Ctrl/Cmd+J, Ctrl/Cmd+B | Agent, Brief |
-| Ctrl/Cmd+\ | sidebar |
-| Esc | close the open item or dialog |
+**Shape.** Corners of 6 to 10 px on controls, rows and groups, and 12 px on the writing area. Hairlines between
+columns. Icons are Lucide, through gpui-kit.
 
 ## Non-goals
 
-- New data features. The store gains only what the UI needs: counts, and restoring a deleted item for
-  Undo.
-- Resizable or draggable panes.
+- Resizable or draggable columns.
 - Custom window decorations on Linux.
 - Animation beyond the spinner and the thinking dots.
 
 ## Approaches
 
-1. **Restyle the v1 components in place.** This is the least change, but it brings no title bar, no three
-   panes, no quick find and no undo.
-2. **Rebuild the layout ourselves on gpui-kit's building blocks (chosen).** The building blocks are
-   `TitleBar`, `Command`, dropdown menus, notifications, `Tag`, `Kbd`, `Spinner` and the Lucide icons;
-   the layout is ours. This gets the most polish for the least code and keeps the warm look under our
-   control.
-3. **Adopt gpui-kit's `Dock` and `Sidebar` wholesale.** This brings dragging and resizing for free, but its
-   generic look fights the calm one and would take more code to restyle than to write.
+1. **Our own layout on gpui-kit's building blocks (chosen).** `TitleBar` as a toolbar per column, `Command`,
+   menus, notifications and icons are theirs; the layout is ours.
+2. **gpui-kit's `Dock` and `Sidebar` wholesale.** Dragging and resizing for free, but it looks like an IDE and
+   would take more code to restyle than to write.
+3. **AppKit views through `objc2`.** Truly native controls, but macOS only, and every screen would exist twice.

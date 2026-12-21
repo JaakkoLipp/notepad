@@ -36,13 +36,15 @@ else. v4 turns it around:
   button, adds the entry and clears the page for the next one.
 - **Nothing typed is lost.** Text you haven't sorted yet is kept as a draft, across pages and restarts.
 - **The stream.** Entries run newest first under day headings, each with its time. The words are never
-  changed by the AI.
+  changed by the AI, and they stay for as long as anything they became does. Only Delete Forever, on the item
+  that holds them, removes them sooner.
 - **What it became.** Under the words, a grey tile holds one row per task, event or note, with its area and
   date. Tasks can be ticked there; clicking a row opens the item beside the journal.
 - **Not sorted yet.** The tile says "Sorting…" while the AI works and "Waiting to be sorted" otherwise. When
   something is waiting, the line under the date says so and offers Sort Now.
 - **Quick Entry.** ⌘N on any other page opens the same writing area in a sheet, so you keep your place. On
   the Journal it puts the cursor in the page.
+- **Deleting.** Right-click an entry for Delete Entry, which takes what it became along; Undo brings it all back.
 - **Older entries.** The latest 100 are shown, with Show Earlier below them.
 
 The Inbox page is gone from the sidebar: an unsorted entry is simply an entry in the Journal. "Today's note",
@@ -62,6 +64,7 @@ the long-form page per day, stays in quick find and the File menu.
   instead of filled tags.
 - **Type.** The system font (Inter on Linux). Commands use title-style capitals, as on the Mac.
 - **Lists beside a note.** On Notes, the cards become a compact list when a note is open.
+- **Small windows.** When the columns don't fit, the sidebar steps aside first, then the list.
 - **The editor.** Type, area and date share one quiet line under the title. When an item came from the
   Journal, "You wrote" shows the original words.
 
