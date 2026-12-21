@@ -3,7 +3,7 @@ use std::time::Duration;
 use chrono::Local;
 use gpui_kit::*;
 
-use super::{FILING, Workspace};
+use super::{SORTING, Workspace};
 use crate::agent::{self, Event};
 use crate::jobs::is_due;
 use crate::store::{Job, STAMP};
@@ -35,27 +35,36 @@ impl Workspace {
         self.reload(cx);
     }
 
-    pub(super) fn arm_filing(&mut self, cx: &mut Context<Self>) {
-        self.file_timer = Some(cx.spawn(async |this, cx| {
+    pub(super) fn arm_sorting(&mut self, cx: &mut Context<Self>) {
+        self.sort_timer = Some(cx.spawn(async |this, cx| {
             cx.background_executor().timer(Duration::from_secs(4)).await;
-            this.update(cx, |this, cx| this.file_inbox(cx)).ok();
+            this.update(cx, |this, cx| {
+                this.sort_timer = None;
+                this.sort_journal(cx);
+            })
+            .ok();
         }));
     }
 
-    pub(super) fn file_inbox(&mut self, cx: &mut Context<Self>) {
-        if self.filing {
-            self.file_again = true;
+    /// Whether a sorting run is under way or about to start.
+    pub(super) fn sorting(&self) -> bool {
+        self.sorting || self.sort_timer.is_some()
+    }
+
+    pub(super) fn sort_journal(&mut self, cx: &mut Context<Self>) {
+        if self.sorting {
+            self.sort_again = true;
             return;
         }
-        self.filing = true;
-        let run = self.background(FILING, agent::FILE_PROMPT, cx);
+        self.sorting = true;
+        let run = self.background(SORTING, agent::SORT_PROMPT, cx);
         cx.spawn(async move |this, cx| {
             let result = run.await;
             this.update(cx, |this, cx| {
-                this.filing = false;
-                this.finish(FILING, &result, cx);
-                if std::mem::take(&mut this.file_again) {
-                    this.file_inbox(cx);
+                this.sorting = false;
+                this.finish(SORTING, &result, cx);
+                if std::mem::take(&mut this.sort_again) {
+                    this.sort_journal(cx);
                 }
             })
             .ok();

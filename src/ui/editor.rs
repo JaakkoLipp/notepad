@@ -13,7 +13,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::editor_body::{BOLD, CHECKLIST, ITALIC};
-use super::style::icon_button;
+use super::style::{EDITOR_MIN, TOGGLES, icon_button, toolbar};
 use crate::markdown::wiki_links;
 use crate::store::{Item, Kind, Patch, STAMP, Store};
 
@@ -23,12 +23,12 @@ pub const CONTEXT: &str = "NoteEditor";
 
 const AI_ACTIONS: [(&str, &str); 4] = [
     (
-        "Extract tasks",
+        "Extract Tasks",
         "Read note #{id} with get_item. Add every action item in it as a task (kind task) in the same area, with a \
          due date when one is stated. Leave the note unchanged. Reply with the tasks you added.",
     ),
     (
-        "Tidy up",
+        "Tidy Up",
         "Read note #{id} with get_item and tidy it up: fix typos and structure it with short headings, lists and \
          checklists in Markdown. Keep every fact, link and checklist state, and keep its language. Save it with \
          update_item, changing only the body. Reply with one sentence.",
@@ -39,7 +39,7 @@ const AI_ACTIONS: [(&str, &str); 4] = [
          paragraph starting with **Summary:**. Change nothing else. Save it with update_item. Reply with the summary.",
     ),
     (
-        "Suggest title and area",
+        "Suggest Title and Area",
         "Read note #{id} with get_item. Give it a short, clear title and the best fitting area (call list_areas and \
          reuse one when it fits). Save both with update_item. Reply with what you changed.",
     ),
@@ -48,7 +48,7 @@ const AI_ACTIONS: [(&str, &str); 4] = [
 pub enum EditorEvent {
     Changed,
     Closed,
-    Deleted(Item),
+    Deleted(i64),
     Open(i64),
     OpenTitle(String),
     Ask { label: String, prompt: String },
@@ -65,6 +65,11 @@ pub struct Editor {
     error: Option<SharedString>,
     pub(super) read: bool,
     pub(super) backlinks: Vec<Item>,
+    /// The journal entry this came from: when it was written, and its words.
+    words: Option<(String, String)>,
+    /// Whether this is the window's first column, and its last, which leaves room for the Brief and Agent buttons.
+    pub(super) first: bool,
+    pub(super) last: bool,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -108,11 +113,19 @@ impl Editor {
             error: None,
             read,
             backlinks: Vec::new(),
+            words: None,
+            first: false,
+            last: true,
             focus,
             _subscriptions: subscriptions,
         };
         editor.backlinks = editor.find_backlinks();
+        editor.words = editor.find_words();
         editor
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
     }
 
     pub fn id(&self) -> i64 {
@@ -129,6 +142,7 @@ impl Editor {
             self.item = item;
         }
         self.backlinks = self.find_backlinks();
+        self.words = self.find_words();
         cx.notify();
     }
 
@@ -164,16 +178,30 @@ impl Editor {
         links.into_iter().filter(|item| item.id != self.item.id && item.kind != Kind::Brief).collect()
     }
 
+    fn find_words(&self) -> Option<(String, String)> {
+        let source = self.item.source.and_then(|id| self.store.get(id).ok());
+        let entry = source.as_ref().unwrap_or(&self.item);
+        let words = entry.entry.clone()?;
+        let news = self.item.kind != Kind::Inbox && words.trim() != self.item.title.trim();
+        news.then(|| (stamp(&entry.created, "%-d %b, %H:%M"), words))
+    }
+
     fn kind_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (kind, editor) = (self.item.kind, cx.entity().downgrade());
-        Button::new("kind").ghost().small().label(kind_label(kind)).dropdown_menu(move |menu, _, _| {
-            [Kind::Task, Kind::Note, Kind::Event].into_iter().fold(menu, |menu, choice| {
-                let editor = editor.clone();
-                menu.item(PopupMenuItem::new(kind_label(choice)).checked(choice == kind).on_click(move |_, _, cx| {
-                    editor.update(cx, |e, cx| e.save(Patch { kind: Some(choice), ..Default::default() }, cx)).ok();
-                }))
-            })
-        })
+        Button::new("kind").ghost().small().dropdown_caret(true).label(kind_label(kind)).dropdown_menu(
+            move |menu, _, _| {
+                [Kind::Task, Kind::Note, Kind::Event].into_iter().fold(menu, |menu, choice| {
+                    let editor = editor.clone();
+                    menu.item(PopupMenuItem::new(kind_label(choice)).checked(choice == kind).on_click(
+                        move |_, _, cx| {
+                            editor
+                                .update(cx, |e, cx| e.save(Patch { kind: Some(choice), ..Default::default() }, cx))
+                                .ok();
+                        },
+                    ))
+                })
+            },
+        )
     }
 
     fn ai_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -200,18 +228,16 @@ impl Editor {
             let editor = editor.clone();
             menu.item(PopupMenuItem::new("Delete").icon(Icon::new(IconName::Trash)).danger().on_click(
                 move |_, _, cx| {
-                    editor.update(cx, |e, cx| cx.emit(EditorEvent::Deleted(e.item.clone()))).ok();
+                    editor.update(cx, |e, cx| cx.emit(EditorEvent::Deleted(e.item.id))).ok();
                 },
             ))
         })
     }
 
-    fn top_bar(&mut self, cx: &mut Context<Self>) -> Div {
-        let edited = NaiveDateTime::parse_from_str(&self.item.updated, STAMP)
-            .map_or_else(|_| self.item.updated.clone(), |t| t.format("Edited %-d %b, %H:%M").to_string());
+    fn toolbar(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mode = ButtonGroup::new("mode")
             .outline()
-            .xsmall()
+            .small()
             .child(Button::new("edit").label("Edit").selected(!self.read))
             .child(Button::new("read").label("Read").selected(self.read))
             .on_click(cx.listener(|this, clicked: &Vec<usize>, window, cx| {
@@ -221,28 +247,74 @@ impl Editor {
         let pin = icon_button("pin", IconName::Pin, if pinned { "Unpin" } else { "Pin" }).selected(pinned).on_click(
             cx.listener(move |this, _, _, cx| this.save(Patch { pinned: Some(!pinned), ..Default::default() }, cx)),
         );
-        let close = icon_button("close", IconName::X, "Close")
+        let close = icon_button("close", IconName::X, "Close  Esc")
             .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Closed)));
-        h_flex()
-            .h_10()
-            .px_4()
-            .gap_1()
-            .child(div().flex_1().truncate().text_xs().text_color(cx.theme().muted_foreground).child(edited))
-            .child(mode)
-            .child(pin)
-            .child(self.ai_menu(cx))
-            .child(self.more_menu(cx))
-            .child(close)
+        toolbar(self.first, window).child(
+            h_flex()
+                .w_full()
+                .gap_1()
+                .pl(px(8.))
+                .when(self.last, |d| d.pr(TOGGLES))
+                .child(mode)
+                .child(div().flex_1())
+                .child(pin)
+                .child(self.ai_menu(cx))
+                .child(self.more_menu(cx))
+                .child(close),
+        )
     }
+
+    /// Type, area and date, on one line.
+    fn properties(&self, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let field = |icon: IconName, input: &Entity<InputState>| {
+            h_flex()
+                .pl(px(8.))
+                .child(Icon::new(icon).size(px(14.)).text_color(muted))
+                .child(div().flex_1().min_w_0().child(Input::new(input).appearance(false).small()))
+        };
+        h_flex()
+            .flex_wrap()
+            .flex_shrink_0()
+            .gap_x(px(4.))
+            .ml(px(-8.))
+            .child(self.kind_menu(cx))
+            .child(field(IconName::Tag, &self.area).w(px(140.)))
+            .child(field(IconName::Calendar, &self.due).flex_1().min_w(px(210.)))
+    }
+
+    fn you_wrote(&self, cx: &App) -> Option<Stateful<Div>> {
+        let (at, words) = self.words.clone()?;
+        let theme = cx.theme();
+        Some(
+            v_flex()
+                .id("you-wrote")
+                .flex_shrink_0()
+                .max_h(px(132.))
+                .overflow_y_scroll()
+                .px(px(12.))
+                .py(px(8.))
+                .gap(px(2.))
+                .rounded(px(8.))
+                .bg(theme.muted)
+                .text_size(px(13.))
+                .child(div().text_size(px(11.)).text_color(theme.muted_foreground).child(format!("You wrote, {at}")))
+                .child(words),
+        )
+    }
+}
+
+pub(super) fn stamp(at: &str, format: &str) -> String {
+    NaiveDateTime::parse_from_str(at, STAMP).map_or_else(|_| at.to_string(), |t| t.format(format).to_string())
 }
 
 fn due_text(item: &Item) -> String {
     item.due.as_deref().unwrap_or_default().replace('T', " ")
 }
 
-fn kind_label(kind: Kind) -> &'static str {
+pub(super) fn kind_label(kind: Kind) -> &'static str {
     match kind {
-        Kind::Inbox => "Not filed yet",
+        Kind::Inbox => "Not sorted yet",
         Kind::Task => "Task",
         Kind::Note => "Note",
         Kind::Event => "Event",
@@ -271,35 +343,19 @@ fn set_if_idle<M: InputModeKind>(state: &Entity<InputBaseState<M>>, value: &str,
     }
 }
 
-fn property(icon: IconName, label: &str, value: impl IntoElement, cx: &App) -> Div {
-    let muted = cx.theme().muted_foreground;
-    h_flex()
-        .h_8()
-        .gap_2()
-        .child(
-            h_flex()
-                .w(px(96.))
-                .flex_shrink_0()
-                .gap_2()
-                .text_xs()
-                .text_color(muted)
-                .child(Icon::new(icon).size_3p5())
-                .child(label.to_string()),
-        )
-        .child(h_flex().flex_1().min_w_0().child(value))
-}
-
 impl Render for Editor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let top_bar = self.top_bar(cx);
-        let kind_menu = self.kind_menu(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let toolbar = self.toolbar(window, cx);
+        let properties = self.properties(cx);
+        let you_wrote = self.you_wrote(cx);
         let body = self.body_view(cx);
         let footer = self.footer(cx);
         let theme = cx.theme();
         v_flex()
             .flex_1()
-            .min_w(px(300.))
+            .min_w(EDITOR_MIN)
             .h_full()
+            .bg(theme.background)
             .border_l_1()
             .border_color(theme.border)
             .key_context(CONTEXT)
@@ -309,39 +365,23 @@ impl Render for Editor {
             .on_action(cx.listener(|this, _: &Bold, window, cx| this.format(BOLD, window, cx)))
             .on_action(cx.listener(|this, _: &Italic, window, cx| this.format(ITALIC, window, cx)))
             .on_action(cx.listener(|this, _: &Checklist, window, cx| this.format(CHECKLIST, window, cx)))
-            .child(top_bar)
+            .child(toolbar)
             .child(
                 v_flex()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .max_w(px(720.))
-                    .px_8()
-                    .pt_2()
-                    .gap_3()
-                    .child(div().font_semibold().child(
-                        Input::new(&self.title).appearance(false).with_size(px(25.)).h(px(34.)).line_height(px(30.)),
+                    .max_w(px(760.))
+                    .px(px(28.))
+                    .pt(px(4.))
+                    .gap(px(10.))
+                    .child(div().ml(px(-12.)).font_bold().child(
+                        Input::new(&self.title).appearance(false).with_size(px(24.)).h(px(36.)).line_height(px(32.)),
                     ))
-                    .child(
-                        v_flex()
-                            .child(property(IconName::Shapes, "Type", kind_menu, cx))
-                            .child(property(
-                                IconName::Tag,
-                                "Area",
-                                Input::new(&self.area).appearance(false).small(),
-                                cx,
-                            ))
-                            .child(property(
-                                IconName::Calendar,
-                                "Due",
-                                Input::new(&self.due).appearance(false).small(),
-                                cx,
-                            ))
-                            .children(
-                                self.error.clone().map(|e| div().pt_1().text_xs().text_color(theme.link).child(e)),
-                            ),
-                    )
-                    .child(div().h_px().bg(theme.border))
+                    .child(properties)
+                    .children(self.error.clone().map(|e| div().text_size(px(12.)).text_color(theme.link).child(e)))
+                    .children(you_wrote)
+                    .child(div().h_px().flex_shrink_0().bg(theme.border))
                     .child(body),
             )
             .child(footer)

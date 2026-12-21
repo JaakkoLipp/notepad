@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 use crate::jobs;
 use crate::store::{NewItem, Patch, Store, View};
 
-const INSTRUCTIONS: &str = "The user's personal notebook: an inbox of unfiled captures, tasks, notes, events \
-and morning briefs, grouped by area. Times are local; due is YYYY-MM-DD or YYYY-MM-DDTHH:MM. Nothing can be \
+const INSTRUCTIONS: &str = "The user's personal notebook: a journal the user writes in, and the tasks, \
+notes and events sorted out of it, grouped by area, plus morning briefs. An item's `entry` is the user's own \
+words, which never change, and `source` is the entry it was split from. Times are local; due is YYYY-MM-DD or YYYY-MM-DDTHH:MM. Nothing can be \
 deleted: mark tasks done instead.";
 
 type Reply = Result<String, String>;
@@ -33,6 +34,7 @@ struct Notebook {
 #[serde(rename_all = "lowercase")]
 enum ViewName {
     Inbox,
+    Journal,
     Today,
     Upcoming,
     Tasks,
@@ -75,13 +77,15 @@ struct Id {
 
 #[tool_router]
 impl Notebook {
-    #[tool(description = "List items. Views: inbox (unfiled captures), today (open tasks due today or \
+    #[tool(description = "List items. Views: inbox (journal entries not sorted yet), journal (the \
+        latest 200 entries, newest first, each with what was split from it), today (open tasks due today or \
         earlier, today's events), upcoming (the next 14 days), tasks (open tasks), notes, brief (newest first).")]
     fn list_items(&self, Parameters(p): Parameters<ListItems>) -> Reply {
         let view = match (p.area, p.view) {
             (Some(area), _) => View::Area(area),
             (None, Some(v)) => match v {
                 ViewName::Inbox => View::Inbox,
+                ViewName::Journal => return self.with(|s| s.journal(200)),
                 ViewName::Today => View::Today,
                 ViewName::Upcoming => View::Upcoming,
                 ViewName::Tasks => View::Tasks,
@@ -98,12 +102,12 @@ impl Notebook {
         self.with(|s| s.get(id))
     }
 
-    #[tool(description = "Find items whose title or body contains the text.")]
+    #[tool(description = "Find items whose title, body or original words contain the text.")]
     fn search(&self, Parameters(p): Parameters<Search>) -> Reply {
         self.with(|s| s.search(&p.query))
     }
 
-    #[tool(description = "The areas in use, to reuse when filing.")]
+    #[tool(description = "The areas in use, to reuse when sorting.")]
     fn list_areas(&self) -> Reply {
         self.with(Store::areas)
     }

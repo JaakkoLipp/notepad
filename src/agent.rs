@@ -7,13 +7,16 @@ use smol::channel::{Receiver, Sender, unbounded};
 
 use crate::config::{self, Cli, Config};
 
-pub const FILE_PROMPT: &str = "File the inbox. Call list_items with view \"inbox\", and list_areas. \
-For each inbox item call update_item once, setting: kind (task: something to do; event: something that \
-happens at a set time; note: an idea, reference or anything else), a short title, the body (keep the \
-original words there when the title shortens them), an area (reuse an existing one when it fits, otherwise \
-a short new one), and due when a date or time is stated or clearly implied. If an event or timed task \
-belongs on the calendar and a Google Calendar tool is available, create the event too. If an item asks to \
-email someone and a Gmail tool is available, write a draft and never send it. Reply with one short sentence.";
+pub const SORT_PROMPT: &str = "Sort the journal. Call list_items with view \"inbox\", and list_areas. Each inbox \
+item is an entry the user jotted down, and it may hold one thing or several: tasks (something to do), events \
+(something that happens at a set time) and notes (a thought, an idea, a reference or anything else). First call \
+add_item for every further thing in the entry, with source set to the entry's id. Then call update_item once on \
+the entry itself for its main thing. Set on each: kind, a short title in the user's language, a body with the \
+details the title leaves out (in the user's words; empty when there are none), an area (reuse an existing one \
+when it fits, otherwise a short new one), and due when a date or time is stated or clearly implied. Keep a \
+thought whole instead of cutting it into pieces. If an event or timed task belongs on the calendar and a Google \
+Calendar tool is available, create the event too. If an item asks to email someone and a Gmail tool is \
+available, write a draft and never send it. Reply with one short sentence.";
 
 pub const BRIEF_PROMPT: &str = "Write this morning's news brief. Call news_candidates and pick the 8 stories \
 that matter most to this reader. Save the brief with add_item: kind \"brief\", title \"Brief\" and today's \

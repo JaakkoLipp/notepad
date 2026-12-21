@@ -71,8 +71,12 @@ feeds = [
 ]
 "#;
 
+pub fn path() -> PathBuf {
+    dirs::config_dir().expect("no config directory").join("notepad/config.toml")
+}
+
 pub fn load() -> Result<Config> {
-    let path = dirs::config_dir().context("no config directory")?.join("notepad/config.toml");
+    let path = path();
     if !path.exists() {
         std::fs::create_dir_all(path.parent().unwrap())?;
         std::fs::write(&path, DEFAULT)?;

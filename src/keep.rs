@@ -63,8 +63,8 @@ pub fn import(store: &Store, dir: &Path) -> Result<usize> {
             title,
             body: Some(body),
             area: note.labels.into_iter().next().map(|l| l.name),
-            due: None,
             ext: Some(format!("keep:{stem}")),
+            ..Default::default()
         })?;
         imported += 1;
     }

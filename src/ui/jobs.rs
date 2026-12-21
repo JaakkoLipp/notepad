@@ -16,10 +16,11 @@ impl Workspace {
     pub(super) fn jobs_page(&self, cx: &mut Context<Self>) -> Div {
         if self.jobs.is_empty() {
             let hint = "Ask the agent: \"every Sunday at 18:00, review my week\"";
-            return empty_state(IconName::Clock, "No scheduled jobs", hint, cx);
+            return empty_state(IconName::Clock, "No Scheduled Jobs", hint, cx);
         }
         let cards: Vec<_> = self.jobs.iter().enumerate().map(|(ix, job)| self.job_card(ix, job, cx)).collect();
-        v_flex().gap_3().children(cards)
+        let theme = cx.theme();
+        v_flex().rounded(px(10.)).bg(theme.muted).border_1().border_color(theme.border).children(cards)
     }
 
     fn job_card(&self, ix: usize, job: &Job, cx: &mut Context<Self>) -> Div {
@@ -29,7 +30,7 @@ impl Workspace {
             .ghost()
             .small()
             .icon(Icon::new(IconName::Play))
-            .label(if running { "Running…" } else { "Run now" })
+            .label(if running { "Running…" } else { "Run Now" })
             .disabled(running)
             .on_click(cx.listener(move |this, _, _, cx| this.run_job(to_run.clone(), cx)));
         let (id, workspace) = (job.id, cx.entity().downgrade());
@@ -50,36 +51,32 @@ impl Workspace {
         };
         h_flex()
             .items_start()
-            .gap_3()
-            .p_4()
-            .rounded(px(12.))
-            .bg(theme.popover)
-            .border_1()
-            .border_color(theme.border)
-            .child(
-                h_flex()
-                    .size_8()
-                    .flex_shrink_0()
-                    .justify_center()
-                    .rounded(px(8.))
-                    .bg(theme.accent)
-                    .child(Icon::new(IconName::Clock).size_4().text_color(theme.link)),
-            )
+            .gap(px(12.))
+            .px(px(14.))
+            .py(px(12.))
+            .when(ix > 0, |d| d.border_t_1().border_color(theme.border))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap_0p5()
-                    .child(div().font_medium().truncate().child(job.name.clone()))
-                    .child(div().text_sm().text_color(theme.muted_foreground).child(jobs::describe(&job.schedule)))
-                    .child(div().text_xs().text_color(theme.muted_foreground).line_clamp(2).child(job.prompt.clone()))
+                    .gap(px(2.))
+                    .text_size(px(12.))
+                    .text_color(theme.muted_foreground)
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_medium()
+                            .text_color(theme.foreground)
+                            .truncate()
+                            .child(job.name.clone()),
+                    )
+                    .child(jobs::describe(&job.schedule))
+                    .child(div().line_clamp(2).child(job.prompt.clone()))
                     .child(
                         h_flex()
-                            .pt_1()
-                            .gap_1p5()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(div().size_1p5().flex_shrink_0().rounded_full().bg(dot))
+                            .pt(px(4.))
+                            .gap(px(6.))
+                            .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(dot))
                             .child(div().line_clamp(2).child(status)),
                     ),
             )

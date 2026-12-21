@@ -24,8 +24,11 @@ CREATE TABLE IF NOT EXISTS items (
     created TEXT NOT NULL,
     updated TEXT NOT NULL,
     pinned INTEGER NOT NULL DEFAULT 0,
-    deleted TEXT
+    deleted TEXT,
+    entry TEXT,
+    source INTEGER
 );
+CREATE TABLE IF NOT EXISTS drafts (id INTEGER PRIMARY KEY, text TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS jobs (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
@@ -36,11 +39,15 @@ CREATE TABLE IF NOT EXISTS jobs (
     created TEXT NOT NULL
 );";
 
-const COLS: &str = "id, kind, title, body, area, due, done, ext, created, updated, pinned, deleted";
+/// Whether something split from the item is still there, which keeps the item's words in the journal.
+const HAS_SPLIT: &str = "EXISTS (SELECT 1 FROM items AS s WHERE s.source = items.id AND s.deleted IS NULL)";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+const COLS: &str = "id, kind, title, body, area, due, done, ext, created, updated, pinned, deleted, entry, source";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
+    #[default]
     Inbox,
     Task,
     Note,
@@ -89,9 +96,22 @@ pub struct Item {
     pub updated: String,
     pub pinned: bool,
     pub deleted: Option<String>,
+    /// The words the user wrote, for an item that began as a journal entry.
+    pub entry: Option<String>,
+    /// The entry this was split from.
+    pub source: Option<i64>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+/// A journal entry: the item it became, and the further ones split from it. The item may be deleted, as the
+/// entry stays while anything it became does.
+#[derive(Clone, Debug, Serialize)]
+pub struct Entry {
+    #[serde(flatten)]
+    pub item: Item,
+    pub split: Vec<Item>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct NewItem {
     pub kind: Kind,
     pub title: String,
@@ -101,6 +121,16 @@ pub struct NewItem {
     pub due: Option<String>,
     /// Id or URL of what this item mirrors (calendar event, email, Keep note). Adding the same ext again updates that item.
     pub ext: Option<String>,
+    /// The id of the inbox item this was split from, when one held several things.
+    pub source: Option<i64>,
+}
+
+impl NewItem {
+    /// An unsorted journal entry: its first line is the title, the rest is the body.
+    pub fn entry(text: &str) -> Self {
+        let (title, body) = text.split_once('\n').map_or((text, None), |(title, body)| (title, Some(body.to_string())));
+        Self { title: title.to_string(), body, ..Default::default() }
+    }
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -162,9 +192,20 @@ impl Store {
             .prepare("SELECT name FROM pragma_table_info('items')")?
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        for (column, definition) in [("pinned", "INTEGER NOT NULL DEFAULT 0"), ("deleted", "TEXT")] {
+        for (column, definition, fill) in [
+            ("pinned", "INTEGER NOT NULL DEFAULT 0", ""),
+            ("deleted", "TEXT", ""),
+            (
+                "entry",
+                "TEXT",
+                "UPDATE items SET entry = title || iif(body = '', '', char(10) || body) WHERE kind = 'inbox'",
+            ),
+            ("source", "INTEGER", ""),
+        ] {
             if !columns.iter().any(|c| c == column) {
-                conn.execute_batch(&format!("ALTER TABLE items ADD COLUMN {column} {definition}"))?;
+                conn.execute_batch(&format!(
+                    "BEGIN; ALTER TABLE items ADD COLUMN {column} {definition}; {fill}; COMMIT;"
+                ))?;
             }
         }
         Ok(Self(conn))
@@ -184,7 +225,36 @@ impl Store {
 
     pub fn search(&self, query: &str) -> Result<Vec<Item>> {
         let like = format!("%{query}%");
-        self.items("WHERE deleted IS NULL AND (title LIKE ?1 OR body LIKE ?1) ORDER BY updated DESC LIMIT 50", [like])
+        self.items(
+            "WHERE deleted IS NULL AND (title LIKE ?1 OR body LIKE ?1 OR entry LIKE ?1) ORDER BY updated DESC LIMIT 50",
+            [like],
+        )
+    }
+
+    /// The latest journal entries, newest first.
+    pub fn journal(&self, limit: usize) -> Result<Vec<Entry>> {
+        let entries =
+            format!("entry IS NOT NULL AND (deleted IS NULL OR {HAS_SPLIT}) ORDER BY created DESC, id DESC LIMIT ?1");
+        let mut split = self.items(
+            &format!("WHERE deleted IS NULL AND source IN (SELECT id FROM items WHERE {entries}) ORDER BY id"),
+            [limit as i64],
+        )?;
+        let items = self.items(&format!("WHERE {entries}"), [limit as i64])?;
+        let entry = |item: Item| {
+            let split = split.extract_if(.., |i| i.source == Some(item.id)).collect();
+            Entry { item, split }
+        };
+        Ok(items.into_iter().map(entry).collect())
+    }
+
+    /// What is typed in the journal but not added yet.
+    pub fn draft(&self) -> Result<String> {
+        Ok(self.0.query_row("SELECT text FROM drafts", [], |r| r.get(0)).optional()?.unwrap_or_default())
+    }
+
+    pub fn set_draft(&self, text: &str) -> Result<()> {
+        self.0.execute("INSERT OR REPLACE INTO drafts (id, text) VALUES (1, ?1)", [text])?;
+        Ok(())
     }
 
     pub fn get(&self, id: i64) -> Result<Item> {
@@ -204,20 +274,24 @@ impl Store {
             Some(d) => normalize_due(d)?,
             None => None,
         };
+        let body = new.body.as_deref().unwrap_or_default();
         let id = self.0.query_row(
-            "INSERT INTO items (kind, title, body, area, due, ext, created, updated)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+            "INSERT INTO items (kind, title, body, area, due, ext, created, updated, entry, source)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9)
              ON CONFLICT (ext) DO UPDATE SET kind = excluded.kind, title = excluded.title, body = excluded.body,
-                 area = excluded.area, due = excluded.due, updated = excluded.updated
+                 area = excluded.area, due = excluded.due, updated = excluded.updated,
+                 entry = coalesce(entry, excluded.entry), source = coalesce(source, excluded.source)
              RETURNING id",
             params![
                 new.kind,
                 new.title,
-                new.body.as_deref().unwrap_or_default(),
+                body,
                 new.area.as_deref().and_then(non_empty),
                 due,
                 new.ext.as_deref().and_then(non_empty),
-                now()
+                now(),
+                (new.kind == Kind::Inbox).then(|| words(&new.title, body)),
+                new.source
             ],
             |r| r.get(0),
         )?;
@@ -226,6 +300,7 @@ impl Store {
 
     pub fn update(&self, id: i64, patch: &Patch) -> Result<Item> {
         let mut item = self.get(id)?;
+        let unsorted = item.kind == Kind::Inbox || item.entry.is_none();
         if let Some(kind) = patch.kind {
             item.kind = kind;
         }
@@ -247,10 +322,25 @@ impl Store {
         if let Some(pinned) = patch.pinned {
             item.pinned = pinned;
         }
+        if unsorted && item.kind == Kind::Inbox {
+            item.entry = Some(words(&item.title, &item.body));
+        }
         self.0.execute(
-            "UPDATE items SET kind = ?2, title = ?3, body = ?4, area = ?5, due = ?6, done = ?7, pinned = ?8, updated = ?9
+            "UPDATE items SET kind = ?2, title = ?3, body = ?4, area = ?5, due = ?6, done = ?7, pinned = ?8,
+                 updated = ?9, entry = ?10
              WHERE id = ?1",
-            params![id, item.kind, item.title, item.body, item.area, item.due, item.done, item.pinned, now()],
+            params![
+                id,
+                item.kind,
+                item.title,
+                item.body,
+                item.area,
+                item.due,
+                item.done,
+                item.pinned,
+                now(),
+                item.entry
+            ],
         )?;
         self.get(id)
     }
@@ -280,7 +370,7 @@ impl Store {
         Ok(self.0.query_row(sql, [title], |r| r.get(0)).optional()?)
     }
 
-    /// Moves the item to Recently deleted.
+    /// Moves the item to Recently Deleted.
     pub fn delete(&self, id: i64) -> Result<()> {
         self.0.execute("UPDATE items SET deleted = ?2 WHERE id = ?1", params![id, now()])?;
         Ok(())
@@ -294,7 +384,7 @@ impl Store {
     /// Removes the note if it holds nothing: no text, and no title other than a journal's date.
     pub fn discard_if_blank(&self, id: i64) -> Result<bool> {
         let removed = self.0.execute(
-            "DELETE FROM items WHERE id = ?1 AND kind = 'note' AND trim(body, char(32, 9, 10, 13)) = ''
+            "DELETE FROM items WHERE id = ?1 AND kind = 'note' AND entry IS NULL AND trim(body, char(32, 9, 10, 13)) = ''
              AND (trim(title, char(32, 9, 10, 13)) = '' OR ext LIKE ?2 || '%')",
             params![id, JOURNAL],
         )?;
@@ -307,7 +397,7 @@ impl Store {
     }
 
     pub fn purge_deleted_before(&self, cutoff: &str) -> Result<usize> {
-        Ok(self.0.execute("DELETE FROM items WHERE deleted < ?1", [cutoff])?)
+        Ok(self.0.execute(&format!("DELETE FROM items WHERE deleted < ?1 AND NOT {HAS_SPLIT}"), [cutoff])?)
     }
 
     /// True the first time it is called on a new notebook.
@@ -403,7 +493,13 @@ fn item(r: &Row) -> rusqlite::Result<Item> {
         updated: r.get(9)?,
         pinned: r.get(10)?,
         deleted: r.get(11)?,
+        entry: r.get(12)?,
+        source: r.get(13)?,
     })
+}
+
+fn words(title: &str, body: &str) -> String {
+    if body.is_empty() { title.to_string() } else { format!("{title}\n{body}") }
 }
 
 fn now() -> String {
@@ -441,7 +537,74 @@ mod tests {
     }
 
     fn new(kind: Kind, title: &str, due: Option<&str>) -> NewItem {
-        NewItem { kind, title: title.into(), body: None, area: None, due: due.map(Into::into), ext: None }
+        NewItem { kind, title: title.into(), due: due.map(Into::into), ..Default::default() }
+    }
+
+    #[test]
+    fn entries_keep_their_words() {
+        let s = Store::memory().unwrap();
+        let text = "dentist tue 9, ask about the crown\n\nidea: a sourdough newsletter";
+        let id = s.add(&NewItem::entry(text)).unwrap();
+        assert_eq!(s.get(id).unwrap().entry.as_deref(), Some(text));
+        assert_eq!(s.get(id).unwrap().title, "dentist tue 9, ask about the crown");
+        let title = |title: &str| Patch { title: Some(title.into()), ..Default::default() };
+        let edited = s.update(id, &title("dentist wed 9")).unwrap();
+        assert_eq!(edited.entry.as_deref(), Some("dentist wed 9\n\nidea: a sourdough newsletter"));
+        let sorted = s.update(id, &Patch { kind: Some(Kind::Event), ..title("Dentist") }).unwrap();
+        assert_eq!(sorted.entry, edited.entry);
+        assert_eq!(s.update(id, &title("Dentist, 9:00")).unwrap().entry, edited.entry);
+        let back = s.update(id, &Patch { kind: Some(Kind::Inbox), ..Default::default() }).unwrap();
+        assert_eq!(back.entry, edited.entry);
+    }
+
+    #[test]
+    fn journal_groups_what_an_entry_became() {
+        let s = Store::memory().unwrap();
+        let first = s.add(&NewItem::entry("first")).unwrap();
+        let second = s.add(&NewItem::entry("second, and more")).unwrap();
+        s.add(&new(Kind::Note, "never an entry", None)).unwrap();
+        let more = s.add(&NewItem { source: Some(second), ..new(Kind::Task, "more", None) }).unwrap();
+        let gone = s.add(&NewItem { source: Some(second), ..new(Kind::Task, "gone", None) }).unwrap();
+        s.delete(gone).unwrap();
+        let ids = |limit| {
+            let journal = s.journal(limit).unwrap();
+            journal.iter().map(|e| (e.item.id, e.split.iter().map(|i| i.id).collect())).collect::<Vec<(_, Vec<_>)>>()
+        };
+        assert_eq!(ids(10), [(second, vec![more]), (first, vec![])]);
+        assert_eq!(ids(1), [(second, vec![more])]);
+    }
+
+    #[test]
+    fn words_stay_while_anything_they_became_does() {
+        let s = Store::memory().unwrap();
+        let entry = s.add(&NewItem::entry("a run, and book the physio")).unwrap();
+        let physio = s.add(&NewItem { source: Some(entry), ..new(Kind::Task, "Book the physio", None) }).unwrap();
+        s.delete(entry).unwrap();
+        let journal = s.journal(10).unwrap();
+        assert_eq!((journal.len(), journal[0].split.len()), (1, 1));
+        assert!(journal[0].item.deleted.is_some());
+        assert_eq!(s.purge_deleted_before("2999-01-01T00:00:00").unwrap(), 0);
+        s.delete(physio).unwrap();
+        assert!(s.journal(10).unwrap().is_empty());
+        assert_eq!(s.purge_deleted_before("2999-01-01T00:00:00").unwrap(), 2);
+    }
+
+    #[test]
+    fn search_finds_the_words() {
+        let s = Store::memory().unwrap();
+        let id = s.add(&NewItem::entry("ring the tooth people")).unwrap();
+        s.update(id, &Patch { kind: Some(Kind::Task), title: Some("Call the dentist".into()), ..Default::default() })
+            .unwrap();
+        assert_eq!(s.search("tooth people").unwrap()[0].id, id);
+    }
+
+    #[test]
+    fn draft_survives() {
+        let s = Store::memory().unwrap();
+        assert_eq!(s.draft().unwrap(), "");
+        s.set_draft("half a thou").unwrap();
+        s.set_draft("half a thought").unwrap();
+        assert_eq!(s.draft().unwrap(), "half a thought");
     }
 
     #[test]
@@ -515,13 +678,17 @@ mod tests {
         c.execute_batch(
             "CREATE TABLE items (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
                 area TEXT, due TEXT, done INTEGER NOT NULL DEFAULT 0, ext TEXT UNIQUE, created TEXT NOT NULL, updated TEXT NOT NULL);
-             INSERT INTO items (kind, title, created, updated) VALUES ('note', 'old', '2026-12-01T00:00:00', '2026-12-01T00:00:00');",
+             INSERT INTO items (kind, title, created, updated) VALUES ('note', 'old', '2026-12-01T00:00:00', '2026-12-01T00:00:00');
+             INSERT INTO items (kind, title, body, created, updated)
+                VALUES ('inbox', 'raw', 'more', '2026-12-01T00:00:00', '2026-12-01T00:00:00');",
         )
         .unwrap();
         drop(c);
         let s = Store::open(&path).unwrap();
         let notes = s.list(&View::Notes, d("2026-12-15")).unwrap();
         assert_eq!((notes[0].title.as_str(), notes[0].pinned, notes[0].deleted.clone()), ("old", false, None));
+        let journal = s.journal(10).unwrap();
+        assert_eq!(journal.iter().map(|e| e.item.entry.as_deref()).collect::<Vec<_>>(), [Some("raw\nmore")]);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -560,7 +727,11 @@ mod tests {
             s.add(&text).unwrap(),
             s.add(&new(Kind::Note, "Title", None)).unwrap(),
             s.add(&new(Kind::Task, "", None)).unwrap(),
+            s.add(&NewItem::entry("words")).unwrap(),
         ];
+        let emptied =
+            Patch { kind: Some(Kind::Note), title: Some("".into()), body: Some("".into()), ..Default::default() };
+        s.update(kept[3], &emptied).unwrap();
         assert!(blank.iter().all(|&id| s.discard_if_blank(id).unwrap() && s.get(id).is_err()));
         assert!(kept.iter().all(|&id| !s.discard_if_blank(id).unwrap() && s.get(id).is_ok()));
     }

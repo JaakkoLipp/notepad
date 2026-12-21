@@ -7,7 +7,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::page::page_title;
-use super::sidebar::VIEWS;
+use super::sidebar::PAGES;
 use super::{Page, Panel, Workspace};
 use crate::store::{Item, Kind, Store, View};
 
@@ -21,9 +21,9 @@ pub enum QuickAction {
 }
 
 const ACTIONS: [(IconName, &str, QuickAction); 3] = [
-    (IconName::SquarePen, "New note", QuickAction::NewNote),
-    (IconName::NotebookPen, "Today's note", QuickAction::TodaysNote),
-    (IconName::Download, "Export notes as Markdown", QuickAction::Export),
+    (IconName::SquarePen, "New Note", QuickAction::NewNote),
+    (IconName::NotebookText, "Today's Note", QuickAction::TodaysNote),
+    (IconName::Download, "Export Notes as Markdown", QuickAction::Export),
 ];
 
 pub enum QuickFindEvent {
@@ -61,10 +61,10 @@ impl QuickFind {
 
 fn kind_icon(kind: Kind) -> IconName {
     match kind {
-        Kind::Inbox => IconName::Inbox,
+        Kind::Inbox => IconName::CircleDashed,
         Kind::Task => IconName::CircleCheck,
         Kind::Note => IconName::StickyNote,
-        Kind::Event => IconName::Clock,
+        Kind::Event => IconName::Calendar,
         Kind::Brief => IconName::Newspaper,
     }
 }
@@ -90,7 +90,7 @@ impl Render for QuickFind {
             .bordered(false)
             .max_h(px(360.))
             .group(CommandGroup::new().label("Actions").items(actions))
-            .group(CommandGroup::new().label("Go to").items(pages))
+            .group(CommandGroup::new().label("Go To").items(pages))
             .group(CommandGroup::new().label("Items").items(items))
             .empty(move |_, _, _| div().p_4().text_sm().text_color(muted).child("No matches"))
             .on_query(move |query, _, cx| {
@@ -123,9 +123,9 @@ impl Render for QuickFind {
 
 impl Workspace {
     pub(super) fn quick_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let views = VIEWS.iter().map(|(_, _, view)| Page::Items(view.clone()));
+        let pages = PAGES.iter().map(|(_, _, page)| page.clone());
         let areas = self.areas.iter().map(|area| Page::Items(View::Area(area.clone())));
-        let pages = views.chain(areas).chain([Page::Items(View::Deleted), Page::Jobs]).collect();
+        let pages = pages.chain(areas).chain([Page::Items(View::Deleted), Page::Jobs]).collect();
         let finder = cx.new(|cx| QuickFind::new(self.store.clone(), pages, window, cx));
         self.finder = Some(cx.subscribe_in(&finder, window, |this, _, event, window, cx| match event {
             QuickFindEvent::Do(action) => {
@@ -144,10 +144,12 @@ impl Workspace {
                 window.close_dialog(cx);
                 this.reveal(*id, window, cx);
             }
-            QuickFindEvent::Cancel => this.focus_capture(window, cx),
+            QuickFindEvent::Cancel => this.rest_focus(window, cx),
         }));
         finder.update(cx, |finder, cx| finder.focus(window, cx));
-        window.open_dialog(cx, move |dialog, _, _| dialog.w(px(560.)).p_0().close_button(false).child(finder.clone()));
+        window.open_dialog(cx, move |dialog, _, cx| {
+            dialog.w(px(600.)).p_0().bg(cx.theme().popover).close_button(false).child(finder.clone())
+        });
     }
 
     pub(super) fn reveal(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
@@ -155,17 +157,17 @@ impl Workspace {
         let Some(item) = self.report(item) else {
             return cx.notify();
         };
-        let view = match item.kind {
-            Kind::Inbox => View::Inbox,
-            Kind::Task => View::Tasks,
-            Kind::Note => View::Notes,
-            Kind::Event => View::Upcoming,
+        let page = match item.kind {
+            Kind::Inbox => Page::Journal,
+            Kind::Task => Page::Items(View::Tasks),
+            Kind::Note => Page::Items(View::Notes),
+            Kind::Event => Page::Items(View::Upcoming),
             Kind::Brief => {
                 self.panel = Some(Panel::Brief);
                 return cx.notify();
             }
         };
-        self.go(Page::Items(view), window, cx);
+        self.go(page, window, cx);
         self.open(id, window, cx);
     }
 }

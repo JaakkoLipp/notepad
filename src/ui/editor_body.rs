@@ -7,7 +7,7 @@ use gpui_kit::component::{ActiveTheme, Icon, Sizable, StyledExt, h_flex, v_flex}
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::editor::{Editor, EditorEvent};
+use super::editor::{Editor, EditorEvent, stamp};
 use super::style::icon_button;
 use crate::markdown::{NOTE_LINK, line_start, source_offset, toggle_task, wiki_links};
 use crate::store::Patch;
@@ -32,7 +32,7 @@ const TOOLS: [(IconName, &str, Format); 8] = [
     (IconName::ListChecks, "Checklist", CHECKLIST),
     (IconName::TextQuote, "Quote", Format::Prefix("> ")),
     (IconName::Code, "Code", Format::Wrap("`", "`")),
-    (IconName::Link, "Link to a note", Format::Wrap("[[", "]]")),
+    (IconName::Link, "Link to a Note", Format::Wrap("[[", "]]")),
 ];
 
 impl Editor {
@@ -44,11 +44,12 @@ impl Editor {
         let words = self.item.body.split_whitespace();
         let words = words.filter(|w| w.contains(char::is_alphanumeric) && !matches!(*w, "[x]" | "[X]")).count();
         h_flex()
-            .h_8()
-            .px_8()
-            .justify_end()
-            .text_xs()
+            .h(px(32.))
+            .px(px(28.))
+            .justify_between()
+            .text_size(px(11.))
             .text_color(cx.theme().muted_foreground)
+            .child(stamp(&self.item.updated, "Edited %-d %b, %H:%M"))
             .child(format!("{words} {}", if words == 1 { "word" } else { "words" }))
     }
 
@@ -119,6 +120,7 @@ impl Editor {
         });
         v_flex()
             .id("read")
+            .text_size(px(15.))
             .flex_1()
             .min_h_0()
             .pb_6()
@@ -137,7 +139,7 @@ impl Editor {
                         .pt_8()
                         .gap_1()
                         .items_start()
-                        .child(div().text_xs().font_medium().text_color(theme.muted_foreground).child("Linked from"))
+                        .child(div().text_xs().font_medium().text_color(theme.muted_foreground).child("Linked From"))
                         .children(backlinks),
                 )
             })
@@ -150,8 +152,13 @@ impl Editor {
             icon_button(("format", ix), icon, label)
                 .on_click(cx.listener(move |this, _, window, cx| this.format(format, window, cx)))
         });
-        v_flex().flex_1().min_h_0().gap_1().child(h_flex().gap_0p5().children(tools)).child(
-            div().flex_1().min_h_0().key_context(BODY).child(Textarea::new(&self.body).appearance(false).h_full()),
+        v_flex().flex_1().min_h_0().gap_1().child(h_flex().ml(px(-6.)).gap(px(2.)).children(tools)).child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .mx(px(-12.))
+                .key_context(BODY)
+                .child(Textarea::new(&self.body).appearance(false).h_full().text_size(px(15.)).line_height(px(24.))),
         )
     }
 }

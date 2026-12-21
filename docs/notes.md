@@ -18,7 +18,7 @@ v3 makes Notepad a good place to write and keep notes, taking the best of severa
 
 ## Writing
 
-- **New note.** Ctrl/Cmd+Shift+N, a "New note" button on the Notes and area pages, or quick find. It
+- **New note.** Ctrl/Cmd+Shift+N, a New Note button on the Notes and area pages, the File menu, or quick find. It
   opens the editor with the cursor in the title, in the current area when on an area page. A note
   closed with no title and no text is discarded.
 - **Edit and Read.**
@@ -44,22 +44,22 @@ v3 makes Notepad a good place to write and keep notes, taking the best of severa
 
 - **Pins.** The editor top bar and each note card have a pin. Pinned notes come first on the Notes page.
 - **Notes page controls.**
-  - **Filter field:** "Filter notes" matches title and body as you type.
+  - **Filter field:** "Filter Notes" matches title and body as you type.
   - **Grouping switch:** Areas, or Recent (Today, Yesterday, Previous 7 days, Previous 30 days, then by
     month).
-  - **New note** button.
+  - **New Note** button.
 - **Today's note.**
   - **What it is:** one journal note per day, titled for example "Wednesday 16 December 2026", in the
     area Journal.
-  - **Where it opens from:** a button in the Today header, or quick find.
+  - **Where it opens from:** the File menu, or quick find.
   - **Created on first use.** If it was deleted, opening it brings it back.
 - **Stepping through items.** Alt+↑/↓ moves to the previous or next item in the current list, and the
   open note follows, as in Apple Notes' list.
 
 ## Safety
 
-- **Recently deleted.**
-  - **Deleting** moves an item to Recently deleted, with a toast: "Moved to Recently deleted", with an
+- **Recently Deleted.**
+  - **Deleting** moves an item to Recently Deleted, with a toast: "Moved to Recently Deleted", with an
     Undo.
   - **The page** sits in the sidebar above Jobs. Each item has Restore, and Delete forever behind a
     confirmation.
@@ -67,21 +67,21 @@ v3 makes Notepad a good place to write and keep notes, taking the best of severa
 
 ## AI on a note
 
-- **The ✦ menu** in the editor top bar has four actions: Extract tasks, Tidy up, Summarize, and
-  Suggest title and area.
+- **The ✦ menu** in the editor top bar has four actions: Extract Tasks, Tidy Up, Summarize, and
+  Suggest Title and Area.
 - **How they run:** each one opens the Agent panel and sends a prompt about the note. The agent works
   through MCP, and the open note updates as it goes.
 - **MCP changes:** a new `get_item {id}` tool, and items carry `pinned`.
 
 ## Export
 
-- `notepad export <folder>`, or "Export notes as Markdown" in quick find (which writes to
+- `notepad export <folder>`, or Export Notes as Markdown in quick find (which writes to
   `~/Documents/Notepad`).
 - Each note becomes `<area>/<title>.md`. Duplicate titles in one area get " (2)", " (3)" and so on.
 
 ## Carried-over polish
 
-- Closing the editor puts the cursor back in the capture line.
+- Closing the editor on the Journal puts the cursor back in the writing area.
 - Area dots use mid-tone colours.
 - Typing in the editor still saves on every keystroke, but lists reload at most every 300 ms.
 
@@ -100,12 +100,12 @@ v3 makes Notepad a good place to write and keep notes, taking the best of severa
 ## Non-goals
 
 - A block editor, rich-text WYSIWYG, images, attachments or sync.
-- Version history beyond Recently deleted.
+- Version history beyond Recently Deleted.
 - Autocomplete for links.
 
 ## Anti-goals
 
-- Losing text. Nothing you wrote disappears without passing through Recently deleted; notes that were
+- Losing text. Nothing you wrote disappears without passing through Recently Deleted; notes that were
   left empty are the one exception.
 - Surprises from the AI. Its actions run only when asked, and their work shows in the Agent panel.
 

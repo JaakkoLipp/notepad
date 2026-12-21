@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use chrono::{DateTime, Local};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -10,17 +9,16 @@ use gpui_kit::component::{ActiveTheme, Icon, Sizable, StyledExt, h_flex, v_flex}
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::style::icon_button;
+use super::style::{PANEL, PANEL_MIN, TOGGLES, icon_button, toolbar};
 use crate::agent::{self, Event};
 use crate::config::Config;
 
 const SUGGESTIONS: [&str; 4] =
-    ["What's on today?", "Plan my week", "Tidy up my inbox", "What did I capture this week?"];
-const INDENT: Pixels = px(40.);
+    ["What's on today?", "Plan my week", "What's still open from last week?", "What was on my mind this week?"];
 
 enum Entry {
-    User { text: String, at: DateTime<Local> },
-    Assistant { text: String, at: DateTime<Local> },
+    User(String),
+    Assistant(String),
     Tools(Vec<String>),
     Error(String),
 }
@@ -76,7 +74,7 @@ impl Chat {
             None => agent::header(&self.cfg) + prompt,
             Some(_) => prompt.to_string(),
         };
-        self.entries.push(Entry::User { text, at: Local::now() });
+        self.entries.push(Entry::User(text));
         let events = agent::start(&self.cfg, &prompt, self.session.as_deref());
         self.running = Some(cx.spawn(async move |this, cx| {
             while let Ok(event) = events.recv().await {
@@ -97,8 +95,8 @@ impl Chat {
     fn apply(&mut self, event: Event, cx: &mut Context<Self>) {
         match (event, self.entries.last_mut()) {
             (Event::Session(id), _) => self.session = Some(id),
-            (Event::Text(text), Some(Entry::Assistant { text: reply, .. })) => reply.push_str(&text),
-            (Event::Text(text), _) => self.entries.push(Entry::Assistant { text, at: Local::now() }),
+            (Event::Text(text), Some(Entry::Assistant(reply))) => reply.push_str(&text),
+            (Event::Text(text), _) => self.entries.push(Entry::Assistant(text)),
             (Event::Tool(name), Some(Entry::Tools(tools))) if tools.contains(&name) => {}
             (Event::Tool(name), Some(Entry::Tools(tools))) => tools.push(name),
             (Event::Tool(name), _) => self.entries.push(Entry::Tools(vec![name])),
@@ -116,59 +114,32 @@ impl Chat {
         cx.notify();
     }
 
-    fn message(&self, ix: usize, header: bool, cx: &mut Context<Self>) -> Div {
+    /// Your messages are bubbles on the right; the replies are plain text.
+    fn message(&self, ix: usize, cx: &App) -> Div {
         let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let (from_user, text, at) = match &self.entries[ix] {
-            Entry::User { text, at } => (true, text, at),
-            Entry::Assistant { text, at } => (false, text, at),
-            Entry::Tools(tools) => {
-                return h_flex()
-                    .pl(INDENT)
-                    .gap_1p5()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(Icon::new(IconName::Wrench).size_3())
-                    .child(format!("Used {}", tools.join(", ")));
-            }
-            Entry::Error(e) => {
-                return h_flex()
-                    .pl(INDENT)
-                    .gap_1p5()
-                    .items_start()
-                    .text_xs()
-                    .text_color(theme.link)
-                    .child(Icon::new(IconName::CircleAlert).size_3().mt_0p5())
-                    .child(div().flex_1().child(e.clone()));
-            }
+        let note = |icon: IconName, color: Hsla| {
+            h_flex()
+                .items_start()
+                .gap(px(6.))
+                .text_size(px(12.))
+                .text_color(color)
+                .child(Icon::new(icon).size(px(12.)).mt(px(3.)).flex_shrink_0())
         };
-        let body = match from_user {
-            true => div().child(text.clone()).into_any_element(),
-            false => TextView::markdown(("reply", ix), text.clone()).into_any_element(),
-        };
-        if !header {
-            return div().pl(INDENT).child(body);
+        match &self.entries[ix] {
+            Entry::User(text) => h_flex().justify_end().child(
+                div()
+                    .max_w(relative(0.85))
+                    .px(px(12.))
+                    .py(px(7.))
+                    .rounded(px(14.))
+                    .bg(theme.accent)
+                    .child(text.clone()),
+            ),
+            Entry::Assistant(text) => div().child(TextView::markdown(("reply", ix), text.clone())),
+            Entry::Tools(tools) => note(IconName::Wrench, theme.muted_foreground)
+                .child(div().flex_1().min_w_0().child(format!("Used {}", tools.join(", ")))),
+            Entry::Error(e) => note(IconName::CircleAlert, theme.link).child(div().flex_1().min_w_0().child(e.clone())),
         }
-        let avatar = div().size(px(28.)).flex_shrink_0().rounded_full().flex().items_center().justify_center();
-        let avatar = match from_user {
-            true => avatar.bg(theme.accent).text_xs().font_semibold().child("Y"),
-            false => avatar
-                .bg(theme.primary)
-                .child(Icon::new(IconName::Sparkles).size_3p5().text_color(theme.primary_foreground)),
-        };
-        let name = if from_user { "You" } else { self.cfg.cli.name() };
-        h_flex().items_start().gap_3().child(avatar).child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(div().text_sm().font_semibold().child(name))
-                        .child(div().text_xs().text_color(muted).child(at.format("%H:%M").to_string())),
-                )
-                .child(body),
-        )
     }
 
     fn empty(&self, cx: &mut Context<Self>) -> Div {
@@ -176,15 +147,13 @@ impl Chat {
         let chips = SUGGESTIONS.iter().enumerate().map(|(ix, text)| {
             div()
                 .id(("suggestion", ix))
-                .px_3()
-                .py_2()
+                .px(px(12.))
+                .py(px(7.))
                 .rounded(px(8.))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.background)
-                .text_sm()
+                .bg(theme.muted)
+                .text_size(px(13.))
                 .cursor_pointer()
-                .hover(|d| d.border_color(theme.muted_foreground))
+                .hover(|d| d.bg(theme.secondary_hover))
                 .child(*text)
                 .on_click(cx.listener(move |this, _, _, cx| this.ask(text.to_string(), text, cx)))
         });
@@ -193,22 +162,20 @@ impl Chat {
             .justify_center()
             .px_6()
             .gap_3()
-            .child(
-                h_flex()
-                    .size(px(44.))
-                    .mx_auto()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(theme.accent)
-                    .child(Icon::new(IconName::Sparkles).size_5().text_color(theme.link)),
-            )
-            .child(div().mx_auto().font_medium().child(format!("Ask {} about your notes", self.cfg.cli.name())))
+            .child(h_flex().justify_center().child(Icon::new(IconName::Sparkles).size(px(28.)).text_color(theme.link)))
             .child(
                 div()
                     .text_center()
-                    .text_sm()
+                    .text_size(px(15.))
+                    .font_semibold()
+                    .child(format!("Ask {} About Your Notes", self.cfg.cli.name())),
+            )
+            .child(
+                div()
+                    .text_center()
+                    .text_size(px(13.))
                     .text_color(theme.muted_foreground)
-                    .child("It can read and file your notebook, search the web and use your Google apps."),
+                    .child("It can read and sort your notebook, search the web and use your Google apps."),
             )
             .child(v_flex().pt_2().gap_2().children(chips))
     }
@@ -223,28 +190,16 @@ fn thinking(name: &str, muted: Hsla) -> Div {
         )
     });
     h_flex()
-        .pl(INDENT)
         .gap_2()
-        .text_xs()
+        .text_size(px(12.))
         .text_color(muted)
         .child(h_flex().gap_1().children(dots))
         .child(format!("{name} is thinking…"))
 }
 
 impl Render for Chat {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut speaker = None;
-        let mut messages = Vec::new();
-        for (ix, entry) in self.entries.iter().enumerate() {
-            let from_user = match entry {
-                Entry::User { .. } => Some(true),
-                Entry::Assistant { .. } => Some(false),
-                _ => None,
-            };
-            let header = from_user.is_some() && from_user != speaker;
-            speaker = from_user.or(speaker);
-            messages.push(self.message(ix, header, cx));
-        }
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let messages: Vec<_> = (0..self.entries.len()).map(|ix| self.message(ix, cx)).collect();
         let empty = self.entries.is_empty().then(|| self.empty(cx));
         let send = Button::new("send")
             .primary()
@@ -252,27 +207,26 @@ impl Render for Chat {
             .icon(Icon::new(IconName::ArrowUp))
             .disabled(self.running.is_some())
             .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)));
-        let new_chat = icon_button("new-chat", IconName::SquarePen, "New chat")
+        let new_chat = icon_button("new-chat", IconName::MessageCirclePlus, "New Chat")
             .on_click(cx.listener(|this, _, _, cx| this.reset(cx)));
         let theme = cx.theme();
         let name = self.cfg.cli.name();
         v_flex()
-            .w(px(360.))
-            .min_w(px(280.))
+            .w(PANEL)
+            .min_w(PANEL_MIN)
             .h_full()
             .border_l_1()
             .border_color(theme.border)
-            .bg(theme.sidebar)
+            .bg(theme.background)
             .child(
-                h_flex()
-                    .h_10()
-                    .px_4()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(Icon::new(IconName::Sparkles).size_4().text_color(theme.link))
-                    .child(div().flex_1().font_medium().child(name))
-                    .child(new_chat),
+                toolbar(false, window).child(
+                    h_flex()
+                        .w_full()
+                        .pl(px(8.))
+                        .pr(TOGGLES)
+                        .child(div().flex_1().text_size(px(14.)).font_semibold().child(name))
+                        .child(new_chat),
+                ),
             )
             .children(empty)
             .when(!self.entries.is_empty(), |d| {
@@ -281,8 +235,10 @@ impl Render for Chat {
                         .id("messages")
                         .flex_1()
                         .min_h_0()
-                        .p_4()
-                        .gap_3()
+                        .px(px(20.))
+                        .pt(px(4.))
+                        .pb(px(16.))
+                        .gap(px(12.))
                         .overflow_y_scroll()
                         .track_scroll(&self.scroll)
                         .children(messages)
@@ -291,13 +247,13 @@ impl Render for Chat {
             })
             .child(
                 h_flex()
-                    .m_3()
-                    .h_10()
-                    .pl_4()
-                    .pr_1()
+                    .m(px(12.))
+                    .h(px(38.))
+                    .pl(px(6.))
+                    .pr(px(5.))
                     .gap_2()
-                    .rounded(px(20.))
-                    .bg(theme.background)
+                    .rounded(px(10.))
+                    .bg(theme.popover)
                     .border_1()
                     .border_color(theme.border)
                     .child(div().flex_1().child(Input::new(&self.input).appearance(false)))
