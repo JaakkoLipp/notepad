@@ -159,8 +159,7 @@ impl Workspace {
             let _ = store.add_job("Morning brief", "30 6 * * *", agent::BRIEF_PROMPT);
             let welcome = include_str!("welcome.md").to_string();
             let title = "Welcome to Notepad".to_string();
-            let _ =
-                store.add(&NewItem { kind: Kind::Note, title, body: Some(welcome), area: None, due: None, ext: None });
+            let _ = store.add(&NewItem { kind: Kind::Note, title, body: Some(welcome), ..Default::default() });
         }
         let _ = store.purge_deleted_before(&(Local::now() - TimeDelta::days(30)).format(STAMP).to_string());
         let chat = cx.new(|cx| Chat::new(cfg.clone(), window, cx));
@@ -251,7 +250,7 @@ impl Workspace {
         if text.is_empty() {
             return;
         }
-        let new = NewItem { kind: Kind::Inbox, title: text, body: None, area: None, due: None, ext: None };
+        let new = NewItem { kind: Kind::Inbox, title: text, ..Default::default() };
         let added = self.store.add(&new);
         if self.report(added).is_none() {
             return cx.notify();
@@ -369,7 +368,7 @@ impl Workspace {
 
     fn open_title(&mut self, title: &str, window: &mut Window, cx: &mut Context<Self>) {
         let area = self.editor.as_ref().and_then(|(editor, _)| editor.read(cx).item.area.clone());
-        let new = NewItem { kind: Kind::Note, title: title.to_string(), body: None, area, due: None, ext: None };
+        let new = NewItem { kind: Kind::Note, title: title.to_string(), area, ..Default::default() };
         let id = self.store.find_title(title).and_then(|found| found.map_or_else(|| self.store.add(&new), Ok));
         self.open_added(id, window, cx);
     }
@@ -379,8 +378,7 @@ impl Workspace {
             Page::Items(View::Area(area)) => Some(area.clone()),
             _ => None,
         };
-        let added =
-            self.store.add(&NewItem { kind: Kind::Note, title: String::new(), body: None, area, due: None, ext: None });
+        let added = self.store.add(&NewItem { kind: Kind::Note, title: String::new(), area, ..Default::default() });
         self.open_added(added, window, cx);
     }
 
@@ -389,10 +387,9 @@ impl Workspace {
         let id = self.store.ensure(&NewItem {
             kind: Kind::Note,
             title: now.format("%A %-d %B %Y").to_string(),
-            body: None,
             area: Some("Journal".into()),
-            due: None,
             ext: Some(format!("{JOURNAL}{}", now.format("%Y-%m-%d"))),
+            ..Default::default()
         });
         self.open_added(id, window, cx);
     }

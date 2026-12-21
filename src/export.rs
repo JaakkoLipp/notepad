@@ -45,8 +45,7 @@ mod tests {
                 title: title.to_string(),
                 body: Some("body".into()),
                 area: area.map(Into::into),
-                due: None,
-                ext: None,
+                ..Default::default()
             };
             s.add(&note).unwrap();
         }

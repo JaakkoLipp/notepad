@@ -48,7 +48,7 @@ impl Workspace {
             return;
         }
         self.filing = true;
-        let run = self.background(FILING, agent::FILE_PROMPT, cx);
+        let run = self.background(FILING, agent::SORT_PROMPT, cx);
         cx.spawn(async move |this, cx| {
             let result = run.await;
             this.update(cx, |this, cx| {
