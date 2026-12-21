@@ -39,6 +39,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     created TEXT NOT NULL
 );";
 
+/// Whether something split from the item is still there, which keeps the item's words in the journal.
+const HAS_SPLIT: &str = "EXISTS (SELECT 1 FROM items AS s WHERE s.source = items.id AND s.deleted IS NULL)";
+
 const COLS: &str = "id, kind, title, body, area, due, done, ext, created, updated, pinned, deleted, entry, source";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -99,7 +102,8 @@ pub struct Item {
     pub source: Option<i64>,
 }
 
-/// A journal entry: the item it became, and the further ones split from it.
+/// A journal entry: the item it became, and the further ones split from it. The item may be deleted, as the
+/// entry stays while anything it became does.
 #[derive(Clone, Debug, Serialize)]
 pub struct Entry {
     #[serde(flatten)]
@@ -229,7 +233,8 @@ impl Store {
 
     /// The latest journal entries, newest first.
     pub fn journal(&self, limit: usize) -> Result<Vec<Entry>> {
-        let entries = "deleted IS NULL AND entry IS NOT NULL ORDER BY created DESC, id DESC LIMIT ?1";
+        let entries =
+            format!("entry IS NOT NULL AND (deleted IS NULL OR {HAS_SPLIT}) ORDER BY created DESC, id DESC LIMIT ?1");
         let mut split = self.items(
             &format!("WHERE deleted IS NULL AND source IN (SELECT id FROM items WHERE {entries}) ORDER BY id"),
             [limit as i64],
@@ -365,7 +370,7 @@ impl Store {
         Ok(self.0.query_row(sql, [title], |r| r.get(0)).optional()?)
     }
 
-    /// Moves the item to Recently deleted.
+    /// Moves the item to Recently Deleted.
     pub fn delete(&self, id: i64) -> Result<()> {
         self.0.execute("UPDATE items SET deleted = ?2 WHERE id = ?1", params![id, now()])?;
         Ok(())
@@ -392,7 +397,7 @@ impl Store {
     }
 
     pub fn purge_deleted_before(&self, cutoff: &str) -> Result<usize> {
-        Ok(self.0.execute("DELETE FROM items WHERE deleted < ?1", [cutoff])?)
+        Ok(self.0.execute(&format!("DELETE FROM items WHERE deleted < ?1 AND NOT {HAS_SPLIT}"), [cutoff])?)
     }
 
     /// True the first time it is called on a new notebook.
@@ -567,8 +572,21 @@ mod tests {
         };
         assert_eq!(ids(10), [(second, vec![more]), (first, vec![])]);
         assert_eq!(ids(1), [(second, vec![more])]);
-        s.delete(second).unwrap();
-        assert_eq!(ids(10), [(first, vec![])]);
+    }
+
+    #[test]
+    fn words_stay_while_anything_they_became_does() {
+        let s = Store::memory().unwrap();
+        let entry = s.add(&NewItem::entry("a run, and book the physio")).unwrap();
+        let physio = s.add(&NewItem { source: Some(entry), ..new(Kind::Task, "Book the physio", None) }).unwrap();
+        s.delete(entry).unwrap();
+        let journal = s.journal(10).unwrap();
+        assert_eq!((journal.len(), journal[0].split.len()), (1, 1));
+        assert!(journal[0].item.deleted.is_some());
+        assert_eq!(s.purge_deleted_before("2999-01-01T00:00:00").unwrap(), 0);
+        s.delete(physio).unwrap();
+        assert!(s.journal(10).unwrap().is_empty());
+        assert_eq!(s.purge_deleted_before("2999-01-01T00:00:00").unwrap(), 2);
     }
 
     #[test]

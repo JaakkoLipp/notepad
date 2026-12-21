@@ -1,8 +1,11 @@
 mod brief;
 mod chat;
+mod composer;
 mod editor;
 mod editor_body;
 mod jobs;
+mod journal;
+mod menus;
 mod notes;
 mod page;
 mod quick_find;
@@ -17,52 +20,63 @@ use std::time::Duration;
 use chrono::{Local, NaiveDate, TimeDelta};
 use gpui_kit::base::Selectable;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::input::{Escape, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::theme::Theme;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme, Icon, TitleBar, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, TitleBar, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::config::Config;
-use crate::store::{Item, JOURNAL, Job, Kind, NewItem, Patch, STAMP, Store, View};
+use crate::store::{Entry, Item, JOURNAL, Job, Kind, NewItem, Patch, STAMP, Store, View};
 use crate::{agent, export};
 use chat::Chat;
+use composer::{Composer, Submit};
 use editor::{Editor, EditorEvent};
-use sidebar::VIEWS;
-use style::{icon_button, keys};
+use style::{EDITOR_MIN, LIST, PAGE_MIN, PANEL_MIN, SIDEBAR, TOOLBAR, icon_button, keys};
 
-const FILING: &str = "Filing your inbox";
-/// Global shortcuts live in this context: a binding with none would outrank the editor's own.
-const CONTEXT: &str = "Workspace";
+const SORTING: &str = "Sorting your journal";
+/// How many journal entries are shown at first, and added by Show Earlier.
+const ENTRIES: usize = 100;
 
-actions!(notepad, [FocusCapture, ToggleSidebar, ToggleChat, ToggleBrief, QuickFind, NewNote, PrevItem, NextItem]);
+actions!(
+    notepad,
+    [
+        NewEntry,
+        NewNote,
+        TodaysNote,
+        SortNow,
+        Export,
+        QuickFind,
+        GoJournal,
+        GoToday,
+        GoUpcoming,
+        GoTasks,
+        GoNotes,
+        ToggleSidebar,
+        ToggleChat,
+        ToggleBrief,
+        PrevItem,
+        NextItem
+    ]
+);
 
 pub fn run(cfg: Config, store: Store) {
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
         gpui_kit::init(cx);
-        cx.bind_keys([
-            KeyBinding::new(shortcut("n"), FocusCapture, Some(CONTEXT)),
-            KeyBinding::new(shortcut("\\"), ToggleSidebar, Some(CONTEXT)),
-            KeyBinding::new(shortcut("j"), ToggleChat, Some(CONTEXT)),
-            KeyBinding::new(shortcut("b"), ToggleBrief, Some(CONTEXT)),
-            KeyBinding::new(shortcut("k"), QuickFind, Some(CONTEXT)),
-            KeyBinding::new(shortcut("shift-n"), NewNote, Some(CONTEXT)),
-            KeyBinding::new("alt-up", PrevItem, Some(CONTEXT)),
-            KeyBinding::new("alt-down", NextItem, Some(CONTEXT)),
-            KeyBinding::new("escape", Escape, Some(editor::CONTEXT)),
-            KeyBinding::new(shortcut("e"), editor::ToggleMode, Some(editor::CONTEXT)),
-            KeyBinding::new(shortcut("b"), editor::Bold, Some(editor_body::BODY)),
-            KeyBinding::new(shortcut("i"), editor::Italic, Some(editor_body::BODY)),
-            KeyBinding::new(shortcut("shift-l"), editor::Checklist, Some(editor_body::BODY)),
-        ]);
+        menus::init(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(None, size(px(1200.), px(760.)), cx)),
+            window_bounds: Some(WindowBounds::centered(None, size(px(1180.), px(780.)), cx)),
             window_min_size: Some(size(px(720.), px(480.))),
-            titlebar: Some(TitlebarOptions { title: Some("Notepad".into()), ..TitleBar::title_bar_options() }),
+            window_background: style::window_background(),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Notepad".into()),
+                traffic_light_position: Some(style::TRAFFIC_LIGHTS),
+                ..TitleBar::title_bar_options()
+            }),
             ..TitleBar::window_options()
         };
         gpui_kit::open_window(options, cx, |window, cx| {
@@ -73,10 +87,6 @@ pub fn run(cfg: Config, store: Store) {
     });
 }
 
-fn shortcut(key: &str) -> &'static str {
-    format!("{}-{key}", if cfg!(target_os = "macos") { "cmd" } else { "ctrl" }).leak()
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum Panel {
     Brief,
@@ -85,6 +95,7 @@ enum Panel {
 
 #[derive(Clone, PartialEq)]
 enum Page {
+    Journal,
     Items(View),
     Jobs,
 }
@@ -93,7 +104,10 @@ pub struct Workspace {
     store: Rc<Store>,
     cfg: Config,
     page: Page,
+    /// What the page lists, in order.
     items: Vec<Item>,
+    entries: Vec<Entry>,
+    entries_shown: usize,
     areas: Vec<String>,
     counts: HashMap<View, usize>,
     jobs: Vec<Job>,
@@ -101,30 +115,30 @@ pub struct Workspace {
     selected: Option<i64>,
     editor: Option<(Entity<Editor>, Subscription)>,
     finder: Option<Subscription>,
-    capture: Entity<InputState>,
+    composer: Entity<Composer>,
     notes_filter: Entity<InputState>,
     by_recent: bool,
-    saved: Option<Task<()>>,
     chat: Entity<Chat>,
     error: Option<SharedString>,
     busy: Vec<String>,
-    filing: bool,
-    file_again: bool,
-    file_timer: Option<Task<()>>,
+    sorting: bool,
+    sort_again: bool,
+    sort_timer: Option<Task<()>>,
     running_jobs: HashSet<i64>,
     version: i64,
     reloading: Option<Task<()>>,
     show_sidebar: bool,
     panel: Option<Panel>,
+    focus: FocusHandle,
     _poll: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Workspace {
     fn new(store: Rc<Store>, cfg: Config, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let capture = cx.new(|cx| InputState::new(window, cx).placeholder("Take a note, a task, an idea…"));
-        capture.update(cx, |input, cx| input.focus(window, cx));
-        let notes_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter notes"));
+        let composer = cx.new(|cx| Composer::new(store.clone(), cfg.cli.name(), window, cx));
+        composer.update(cx, |composer, cx| composer.focus(window, cx));
+        let notes_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter Notes"));
         let subscriptions = vec![
             cx.subscribe_in(&notes_filter, window, |this, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => {
@@ -134,11 +148,7 @@ impl Workspace {
                 }
                 _ => cx.notify(),
             }),
-            cx.subscribe_in(&capture, window, |this, _, event, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.capture(window, cx);
-                }
-            }),
+            cx.subscribe_in(&composer, window, |this, _, Submit(text), window, cx| this.add_entry(text, window, cx)),
             cx.observe_window_appearance(window, |_, window, cx| Theme::change(window.appearance(), Some(window), cx)),
         ];
         let poll = cx.spawn_in(window, async |this, cx| {
@@ -166,8 +176,10 @@ impl Workspace {
         let mut workspace = Self {
             store,
             cfg,
-            page: Page::Items(View::Today),
+            page: Page::Journal,
             items: Vec::new(),
+            entries: Vec::new(),
+            entries_shown: ENTRIES,
             areas: Vec::new(),
             counts: HashMap::new(),
             jobs: Vec::new(),
@@ -175,27 +187,27 @@ impl Workspace {
             selected: None,
             editor: None,
             finder: None,
-            capture,
+            composer,
             notes_filter,
             by_recent: false,
-            saved: None,
             chat,
             error: None,
             busy: Vec::new(),
-            filing: false,
-            file_again: false,
-            file_timer: None,
+            sorting: false,
+            sort_again: false,
+            sort_timer: None,
             running_jobs: HashSet::new(),
             version: 0,
             reloading: None,
             show_sidebar: true,
             panel: None,
+            focus: cx.focus_handle(),
             _poll: poll,
             _subscriptions: subscriptions,
         };
         workspace.reload(cx);
         if workspace.store.list(&View::Inbox, today()).is_ok_and(|inbox| !inbox.is_empty()) {
-            workspace.arm_filing(cx);
+            workspace.arm_sorting(cx);
         }
         workspace
     }
@@ -205,13 +217,22 @@ impl Workspace {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
-        if let Page::Items(view) = &self.page {
-            let items = self.store.list(view, today());
-            self.items = self.report(items).unwrap_or_default();
+        match &self.page {
+            Page::Journal => {
+                let entries = self.store.journal(self.entries_shown);
+                self.entries = self.report(entries).unwrap_or_default();
+                let items = self.entries.iter().flat_map(|e| [&e.item].into_iter().chain(&e.split));
+                self.items = items.filter(|item| item.deleted.is_none()).cloned().collect();
+            }
+            Page::Items(view) => {
+                let items = self.store.list(view, today());
+                self.items = self.report(items).unwrap_or_default();
+            }
+            Page::Jobs => self.items.clear(),
         }
         let areas = self.store.areas();
         self.areas = self.report(areas).unwrap_or_default();
-        let views = VIEWS.iter().map(|(_, _, view)| view.clone()).chain([View::Deleted]);
+        let views = [View::Inbox, View::Today, View::Upcoming, View::Tasks, View::Notes, View::Deleted].into_iter();
         let areas = self.areas.iter().map(|area| View::Area(area.clone()));
         self.counts =
             views.chain(areas).filter_map(|v| Some((v.clone(), self.store.count(&v, today()).ok()?))).collect();
@@ -245,80 +266,67 @@ impl Workspace {
         }
     }
 
-    fn capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.capture.read(cx).value().trim().to_string();
-        if text.is_empty() {
-            return;
-        }
-        let new = NewItem { kind: Kind::Inbox, title: text, ..Default::default() };
-        let added = self.store.add(&new);
+    fn add_entry(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let added = self.store.add(&NewItem::entry(text));
         if self.report(added).is_none() {
             return cx.notify();
         }
-        self.capture.update(cx, |input, cx| input.set_value("", window, cx));
-        self.saved = Some(cx.spawn(async |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(2)).await;
-            this.update(cx, |this, cx| {
-                this.saved = None;
-                cx.notify();
-            })
-            .ok();
-        }));
+        self.composer.update(cx, |composer, cx| composer.clear(window, cx));
+        if window.has_active_dialog(cx) {
+            window.close_dialog(cx);
+            window.push_notification(Notification::new().message("Added to your journal").autohide(true), cx);
+        }
         self.reload(cx);
-        self.arm_filing(cx);
+        self.arm_sorting(cx);
+    }
+
+    /// Puts the cursor in the writing area, opening it in a sheet when the page has none.
+    fn new_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self.composer.clone();
+        if self.page != Page::Journal && !window.has_active_dialog(cx) {
+            let composer = composer.clone();
+            window.open_dialog(cx, move |dialog, _, _| {
+                // The writing area is the sheet, so the dialog around it is invisible.
+                let clear = transparent_black();
+                dialog.w(px(560.)).p_0().close_button(false).bg(clear).border_0().shadow_none().child(composer.clone())
+            });
+        }
+        composer.update(cx, |composer, cx| composer.focus(window, cx));
+    }
+
+    fn sort_now(&mut self, cx: &mut Context<Self>) {
+        self.sort_timer = None;
+        if self.count(&View::Inbox) > 0 && !self.sorting {
+            self.sort_journal(cx);
+        }
+    }
+
+    fn count(&self, view: &View) -> usize {
+        self.counts.get(view).copied().unwrap_or_default()
     }
 
     fn toggle(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
         self.panel = (self.panel != Some(panel)).then_some(panel);
-        if self.panel == Some(Panel::Agent) {
-            self.chat.update(cx, |chat, cx| chat.focus(window, cx));
+        match (self.panel, &self.editor) {
+            (Some(Panel::Agent), _) => self.chat.update(cx, |chat, cx| chat.focus(window, cx)),
+            // The closed panel may have had the focus, and without one no shortcut works.
+            (None, Some((editor, _))) => editor.update(cx, |editor, cx| editor.focus(window, cx)),
+            (None, None) => self.rest_focus(window, cx),
+            _ => {}
         }
         cx.notify();
     }
 
-    fn title_bar(&self, cx: &mut Context<Self>) -> TitleBar {
-        let theme = cx.theme();
-        let search = h_flex()
-            .id("quick-find")
-            .w(px(360.))
-            .h(px(26.))
-            .px_3()
-            .gap_2()
-            .rounded(px(8.))
-            .bg(theme.background)
-            .border_1()
-            .border_color(theme.border)
-            .text_sm()
-            .text_color(theme.muted_foreground)
-            .cursor_pointer()
-            .child(Icon::new(IconName::Search).size_4())
-            .child(div().flex_1().child("Search or jump to…"))
-            .child(div().text_xs().child(keys("K")))
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(QuickFind), cx));
-        let toggle = |id: &'static str, icon, tip, on| icon_button(id, icon, tip).selected(on);
-        TitleBar::new().child(
-            h_flex()
-                .w_full()
-                .pr_2()
-                .justify_between()
-                .child(
-                    toggle("toggle-sidebar", IconName::PanelLeft, "Sidebar", self.show_sidebar)
-                        .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx))),
-                )
-                .child(search)
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .child(
-                            toggle("toggle-brief", IconName::Newspaper, "Brief", self.panel == Some(Panel::Brief))
-                                .on_click(cx.listener(|this, _, window, cx| this.toggle(Panel::Brief, window, cx))),
-                        )
-                        .child(
-                            toggle("toggle-chat", IconName::Sparkles, "Agent", self.panel == Some(Panel::Agent))
-                                .on_click(cx.listener(|this, _, window, cx| this.toggle(Panel::Agent, window, cx))),
-                        ),
-                ),
-        )
+    /// The Brief and Agent buttons, at the right end of the last column's toolbar.
+    fn toggles(&self, cx: &mut Context<Self>) -> Div {
+        let brief = icon_button("toggle-brief", IconName::Newspaper, &format!("Morning Brief  {}", keys("B")))
+            .selected(self.panel == Some(Panel::Brief))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle(Panel::Brief, window, cx)));
+        let agent =
+            icon_button("toggle-chat", IconName::Sparkles, &format!("Ask {}  {}", self.cfg.cli.name(), keys("J")))
+                .selected(self.panel == Some(Panel::Agent))
+                .on_click(cx.listener(|this, _, window, cx| this.toggle(Panel::Agent, window, cx)));
+        h_flex().absolute().top_0().right(px(12.)).h(TOOLBAR).gap_1().child(brief).child(agent)
     }
 
     fn toggle_sidebar(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -328,7 +336,13 @@ impl Workspace {
 
     fn go(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
+        self.entries_shown = ENTRIES;
         self.close(window, cx);
+        self.reload(cx);
+    }
+
+    fn show_earlier(&mut self, cx: &mut Context<Self>) {
+        self.entries_shown += ENTRIES;
         self.reload(cx);
     }
 
@@ -345,14 +359,7 @@ impl Workspace {
         let subscription = cx.subscribe_in(&editor, window, |this, _, event, window, cx| match event {
             EditorEvent::Changed => this.reload_soon(cx),
             EditorEvent::Closed => this.close(window, cx),
-            EditorEvent::Deleted(item) => {
-                let deleted = this.store.delete(item.id);
-                if this.report(deleted).is_some() {
-                    this.offer_undo(item.clone(), window, cx);
-                }
-                this.close(window, cx);
-                this.reload(cx);
-            }
+            EditorEvent::Deleted(id) => this.delete(vec![*id], window, cx),
             EditorEvent::Open(id) => this.open(*id, window, cx),
             EditorEvent::OpenTitle(title) => this.open_title(title, window, cx),
             EditorEvent::Ask { label, prompt } => {
@@ -364,6 +371,17 @@ impl Workspace {
         self.selected = Some(id);
         self.editor = Some((editor, subscription));
         cx.notify();
+    }
+
+    fn delete(&mut self, ids: Vec<i64>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected.is_some_and(|id| ids.contains(&id)) {
+            self.close(window, cx);
+        }
+        let deleted = ids.iter().try_for_each(|&id| self.store.delete(id));
+        if self.report(deleted).is_some() {
+            self.offer_undo(ids, window, cx);
+        }
+        self.reload(cx);
     }
 
     fn open_title(&mut self, title: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -401,7 +419,7 @@ impl Workspace {
             let message = format!("Exported {n} {} to {}", if n == 1 { "note" } else { "notes" }, dir.display());
             window.push_notification(Notification::new().message(message).autohide(true), cx);
         }
-        self.focus_capture(window, cx);
+        self.rest_focus(window, cx);
         cx.notify();
     }
 
@@ -427,16 +445,20 @@ impl Workspace {
         }
     }
 
-    fn focus_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.capture.update(cx, |input, cx| input.focus(window, cx));
+    /// Focuses what the page offers to type in, or the page itself.
+    fn rest_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.page {
+            Page::Journal => self.composer.update(cx, |composer, cx| composer.focus(window, cx)),
+            _ => window.focus(&self.focus, cx),
+        }
     }
 
-    fn offer_undo(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
+    fn offer_undo(&mut self, ids: Vec<i64>, window: &mut Window, cx: &mut Context<Self>) {
         let (store, workspace) = (self.store.clone(), cx.entity().downgrade());
-        let note = Notification::new().message("Moved to Recently deleted").action(move |_, _, cx| {
-            let (store, item, workspace) = (store.clone(), item.clone(), workspace.clone());
+        let note = Notification::new().message("Moved to Recently Deleted").action(move |_, _, cx| {
+            let (store, ids, workspace) = (store.clone(), ids.clone(), workspace.clone());
             Button::new("undo").label("Undo").on_click(cx.listener(move |note, _, window, cx| {
-                let restored = store.undelete(item.id);
+                let restored = ids.iter().try_for_each(|&id| store.undelete(id));
                 workspace
                     .update(cx, |this, cx| {
                         this.report(restored);
@@ -451,7 +473,7 @@ impl Workspace {
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_editor(cx);
-        self.focus_capture(window, cx);
+        self.rest_focus(window, cx);
         cx.notify();
     }
 
@@ -469,10 +491,11 @@ impl Workspace {
 
     fn set_done(&mut self, id: i64, done: bool, cx: &mut Context<Self>) {
         let updated = self.store.update(id, &Patch { done: Some(done), ..Default::default() });
-        if let Some(updated) = self.report(updated)
-            && let Some(item) = self.items.iter_mut().find(|i| i.id == id)
-        {
-            *item = updated;
+        if let Some(updated) = self.report(updated) {
+            let journal = self.entries.iter_mut().flat_map(|e| [&mut e.item].into_iter().chain(&mut e.split));
+            for item in self.items.iter_mut().chain(journal).filter(|i| i.id == id) {
+                *item = updated.clone();
+            }
         }
         cx.notify();
     }
@@ -480,35 +503,54 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title_bar = self.title_bar(cx);
-        let crowded = self.editor.is_some() && self.panel.is_some() && window.viewport_size().width < px(1150.);
-        let theme = cx.theme();
+        // When the columns don't all fit, the sidebar steps aside first, then the list beside an open item.
+        let (room, open, panel) = (window.viewport_size().width, self.editor.is_some(), self.panel.is_some());
+        let panel = if panel { PANEL_MIN } else { px(0.) };
+        let columns = panel + if open { LIST + EDITOR_MIN } else { PAGE_MIN };
+        let sidebar = self.show_sidebar && room >= columns + SIDEBAR;
+        let page = !open || room >= columns;
+        self.composer.update(cx, |composer, _| composer.narrow = open);
+        if let Some((editor, _)) = &self.editor {
+            let last = self.panel.is_none();
+            editor.update(cx, |editor, _| (editor.first, editor.last) = (!page, last));
+        }
+        let own_buttons = matches!(window.window_decorations(), Decorations::Client { .. });
         v_flex()
             .size_full()
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .key_context(CONTEXT)
-            .on_action(cx.listener(|this, _: &FocusCapture, window, cx| this.focus_capture(window, cx)))
+            .text_color(cx.theme().foreground)
+            .key_context(menus::WINDOW)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &NewEntry, window, cx| this.new_entry(window, cx)))
+            .on_action(cx.listener(|this, _: &NewNote, window, cx| this.new_note(window, cx)))
+            .on_action(cx.listener(|this, _: &TodaysNote, window, cx| this.open_journal(window, cx)))
+            .on_action(cx.listener(|this, _: &SortNow, _, cx| this.sort_now(cx)))
+            .on_action(cx.listener(|this, _: &Export, window, cx| this.export(window, cx)))
+            .on_action(cx.listener(|this, _: &QuickFind, window, cx| this.quick_find(window, cx)))
+            .on_action(cx.listener(|this, _: &GoJournal, window, cx| this.go(Page::Journal, window, cx)))
+            .on_action(cx.listener(|this, _: &GoToday, window, cx| this.go(Page::Items(View::Today), window, cx)))
+            .on_action(cx.listener(|this, _: &GoUpcoming, window, cx| this.go(Page::Items(View::Upcoming), window, cx)))
+            .on_action(cx.listener(|this, _: &GoTasks, window, cx| this.go(Page::Items(View::Tasks), window, cx)))
+            .on_action(cx.listener(|this, _: &GoNotes, window, cx| this.go(Page::Items(View::Notes), window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleChat, window, cx| this.toggle(Panel::Agent, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleBrief, window, cx| this.toggle(Panel::Brief, window, cx)))
-            .on_action(cx.listener(|this, _: &QuickFind, window, cx| this.quick_find(window, cx)))
-            .on_action(cx.listener(|this, _: &NewNote, window, cx| this.new_note(window, cx)))
             .on_action(cx.listener(|this, _: &PrevItem, window, cx| this.step(-1, window, cx)))
             .on_action(cx.listener(|this, _: &NextItem, window, cx| this.step(1, window, cx)))
-            .child(title_bar)
+            .when(own_buttons, |d| d.child(TitleBar::new()))
             .child(
                 h_flex()
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .when(self.show_sidebar && !crowded, |d| d.child(self.sidebar(cx)))
-                    .child(self.page(cx))
+                    .when(sidebar, |d| d.child(self.sidebar(window, cx)))
+                    .when(page, |d| d.child(self.page(!sidebar, window, cx)))
                     .children(self.editor.as_ref().map(|(editor, _)| editor.clone()))
                     .map(|d| match self.panel {
-                        Some(Panel::Brief) => d.child(self.brief_column(cx)),
+                        Some(Panel::Brief) => d.child(self.brief_column(window, cx)),
                         Some(Panel::Agent) => d.child(self.chat.clone()),
                         None => d,
-                    }),
+                    })
+                    .child(self.toggles(cx)),
             )
     }
 }

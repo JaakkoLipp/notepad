@@ -5,84 +5,108 @@ use gpui_kit::component::{ActiveTheme, Icon, Sizable, StyledExt, h_flex, v_flex}
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::style::{area_color, heading, icon_button};
-use super::{Page, Workspace};
+use super::style::{SIDEBAR, area_dot, heading, icon_button, keys, sidebar_color, toolbar};
+use super::{Page, QuickFind, Workspace};
 use crate::store::View;
 
-pub const VIEWS: [(&str, IconName, View); 5] = [
-    ("Today", IconName::Sun, View::Today),
-    ("Upcoming", IconName::CalendarDays, View::Upcoming),
-    ("Inbox", IconName::Inbox, View::Inbox),
-    ("Notes", IconName::StickyNote, View::Notes),
-    ("Tasks", IconName::CircleCheck, View::Tasks),
+pub const PAGES: [(&str, IconName, Page); 5] = [
+    ("Journal", IconName::NotebookPen, Page::Journal),
+    ("Today", IconName::Sun, Page::Items(View::Today)),
+    ("Upcoming", IconName::CalendarDays, Page::Items(View::Upcoming)),
+    ("Tasks", IconName::CircleCheck, Page::Items(View::Tasks)),
+    ("Notes", IconName::StickyNote, Page::Items(View::Notes)),
 ];
 
 impl Workspace {
-    pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> Div {
-        let views: Vec<_> = VIEWS
-            .iter()
-            .enumerate()
-            .map(|(ix, (label, icon, view))| {
-                self.nav(ix, Icon::new(*icon).into_any_element(), label, Page::Items(view.clone()), cx)
-            })
-            .collect();
+    pub(super) fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let pages: Vec<_> =
+            PAGES.iter().map(|(label, icon, page)| self.nav(icon_mark(*icon, cx), label, page.clone(), cx)).collect();
         let areas: Vec<_> = self
             .areas
             .iter()
-            .enumerate()
-            .map(|(ix, area)| {
-                let dot = div().size_2().rounded_full().bg(area_color(area, cx)).into_any_element();
-                self.nav(VIEWS.len() + ix, dot, area, Page::Items(View::Area(area.clone())), cx)
+            .map(|area| {
+                let dot = area_dot(area, cx).into_any_element();
+                self.nav(dot, area, Page::Items(View::Area(area.clone())), cx)
             })
             .collect();
-        let trash = Icon::new(IconName::Trash).into_any_element();
-        let deleted = self.nav(usize::MAX - 1, trash, "Recently deleted", Page::Items(View::Deleted), cx);
-        let jobs = self.nav(usize::MAX, Icon::new(IconName::Clock).into_any_element(), "Jobs", Page::Jobs, cx);
+        let deleted = self.nav(icon_mark(IconName::Trash, cx), "Recently Deleted", Page::Items(View::Deleted), cx);
+        let jobs = self.nav(icon_mark(IconName::Clock, cx), "Jobs", Page::Jobs, cx);
+        let hide = icon_button("hide-sidebar", IconName::PanelLeft, &format!("Hide Sidebar  {}", keys("\\")))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)));
         let theme = cx.theme();
+        let search = h_flex()
+            .id("quick-find")
+            .mx(px(10.))
+            .mb(px(8.))
+            .h(px(28.))
+            .px(px(8.))
+            .gap(px(6.))
+            .rounded(px(7.))
+            .bg(theme.foreground.opacity(0.06))
+            .hover(|d| d.bg(theme.foreground.opacity(0.09)))
+            .text_size(px(13.))
+            .text_color(theme.muted_foreground)
+            .cursor_pointer()
+            .child(Icon::new(IconName::Search).size(px(14.)))
+            .child(div().flex_1().child("Search"))
+            .child(div().text_size(px(11.)).child(keys("K")))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(QuickFind), cx));
         v_flex()
-            .w(px(240.))
+            .id("sidebar")
+            .w(SIDEBAR)
             .h_full()
             .flex_shrink_0()
-            .bg(theme.sidebar)
+            .bg(sidebar_color(cx))
             .border_r_1()
             .border_color(theme.sidebar_border)
+            .child(toolbar(true, window).child(h_flex().w_full().justify_end().child(hide)))
+            .child(search)
             .child(
                 v_flex()
                     .flex_1()
                     .min_h_0()
-                    .p_2()
+                    .px(px(10.))
                     .gap_px()
                     .overflow_y_scrollbar()
-                    .children(views)
+                    .children(pages)
                     .when(!areas.is_empty(), |d| d.child(heading("Areas", cx)).children(areas)),
             )
-            .child(v_flex().p_2().gap_px().child(deleted).child(jobs).children(self.activity(cx)))
+            .child(v_flex().p(px(10.)).gap_px().child(deleted).child(jobs).children(self.activity(cx)))
     }
 
-    fn nav(&self, ix: usize, icon: AnyElement, label: &str, page: Page, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn nav(&self, mark: AnyElement, label: &str, page: Page, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme();
         let count = match &page {
-            Page::Items(view) => self.counts.get(view).copied().unwrap_or_default(),
+            Page::Journal => self.count(&View::Inbox),
+            Page::Items(view) => self.count(view),
             Page::Jobs => 0,
         };
         h_flex()
-            .id(("nav", ix))
-            .h_8()
-            .px_2()
-            .gap_2()
-            .rounded(px(6.))
+            .id(SharedString::from(match &page {
+                Page::Items(View::Area(area)) => format!("area-{area}"),
+                _ => format!("nav-{label}"),
+            }))
+            .h(px(28.))
+            .px(px(8.))
+            .gap(px(8.))
+            .rounded(px(7.))
+            .text_size(px(13.))
             .cursor_pointer()
-            .hover(|d| d.bg(theme.sidebar_accent))
+            .hover(|d| d.bg(theme.foreground.opacity(0.05)))
             .when(self.page == page, |d| d.bg(theme.sidebar_accent).font_medium())
-            .child(h_flex().w_4().justify_center().text_color(theme.muted_foreground).child(icon))
-            .child(div().flex_1().truncate().child(label.to_string()))
-            .when(count > 0, |d| d.child(div().text_xs().text_color(theme.muted_foreground).child(count.to_string())))
+            .child(h_flex().w(px(18.)).flex_shrink_0().justify_center().child(mark))
+            .child(div().flex_1().min_w_0().truncate().child(label.to_string()))
+            .when(count > 0, |d| {
+                d.child(div().text_size(px(12.)).text_color(theme.muted_foreground).child(count.to_string()))
+            })
             .on_click(cx.listener(move |this, _, window, cx| this.go(page.clone(), window, cx)))
     }
 
+    /// What the AI is doing, or what went wrong.
     fn activity(&self, cx: &mut Context<Self>) -> Option<Div> {
         let theme = cx.theme();
-        let row = h_flex().gap_2().px_2().py_1p5().rounded(px(6.)).bg(theme.background).text_xs();
+        let row = h_flex().mt(px(6.)).gap_2().px(px(8.)).py(px(6.)).rounded(px(7.)).text_size(px(12.));
+        let row = row.bg(theme.foreground.opacity(0.05));
         if let Some(first) = self.busy.first() {
             let text = match self.busy.len() {
                 1 => format!("{first}…"),
@@ -97,10 +121,15 @@ impl Workspace {
             cx.notify();
         }));
         Some(
-            row.text_color(theme.link)
-                .child(Icon::new(IconName::CircleAlert).size_3p5().flex_shrink_0())
-                .child(div().flex_1().line_clamp(4).child(error))
+            row.items_start()
+                .text_color(theme.link)
+                .child(Icon::new(IconName::CircleAlert).size(px(14.)).mt(px(2.)).flex_shrink_0())
+                .child(div().flex_1().min_w_0().line_clamp(4).child(error))
                 .child(dismiss),
         )
     }
+}
+
+fn icon_mark(icon: IconName, cx: &App) -> AnyElement {
+    Icon::new(icon).size(px(16.)).text_color(cx.theme().link).into_any_element()
 }
